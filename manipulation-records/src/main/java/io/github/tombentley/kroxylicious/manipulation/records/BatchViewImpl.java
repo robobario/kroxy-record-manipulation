@@ -20,9 +20,11 @@ import io.kroxylicious.kafka.common.record.internal.RecordBatch;
 final class BatchViewImpl implements BatchView {
 
     private final RecordBatch batch;
+    private final int batchOrdinal;
 
-    BatchViewImpl(RecordBatch batch) {
+    BatchViewImpl(RecordBatch batch, int batchOrdinal) {
         this.batch = batch;
+        this.batchOrdinal = batchOrdinal;
     }
 
     @Override
@@ -78,6 +80,11 @@ final class BatchViewImpl implements BatchView {
     @Override
     public boolean isTransactional() {
         return batch.isTransactional();
+    }
+
+    @Override
+    public int batchOrdinal() {
+        return batchOrdinal;
     }
 
     @Override

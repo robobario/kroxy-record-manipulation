@@ -75,6 +75,18 @@ public interface BatchView {
     boolean isTransactional();
 
     /**
+     * The batch's ordinal within this partition's batch iteration: the 0-based index among the data
+     * (non-control) batches, in wire order. Control batches report {@code -1} — they are never handed to a
+     * transform and carry no meaningful position in the data sequence.
+     *
+     * <p>Used to attribute failures to a specific batch (e.g. the {@code batchIndex} of a produce error response,
+     * KIP-467). Empty data batches consume an ordinal even though they carry no records.</p>
+     *
+     * @return the 0-based data-batch ordinal, or {@code -1} for a control batch
+     */
+    int batchOrdinal();
+
+    /**
      * {@return true if this is a control batch (never handed to a record transform)}
      */
     boolean isControlBatch();

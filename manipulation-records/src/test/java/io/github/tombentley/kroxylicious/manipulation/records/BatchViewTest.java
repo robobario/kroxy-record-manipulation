@@ -46,6 +46,7 @@ class BatchViewTest {
         assertThat(view.baseSequence()).isEqualTo(-1);
         assertThat(view.isTransactional()).isFalse();
         assertThat(view.isControlBatch()).isFalse();
+        assertThat(view.batchOrdinal()).isZero();
         assertThat(view.numRecords()).isEqualTo(2);
     }
 
@@ -118,9 +119,10 @@ class BatchViewTest {
     @Test
     void controlBatchIsViewable() {
         MutableRecordBatch controlBatch = RecordTestUtils.abortTransactionControlBatch(0);
-        BatchView view = new BatchViewImpl(controlBatch);
+        BatchView view = new BatchViewImpl(controlBatch, -1);
 
         assertThat(view.isControlBatch()).isTrue();
+        assertThat(view.batchOrdinal()).isEqualTo(-1);
         // the vendored DefaultRecordBatch always reports its record count (an end-txn marker is one record);
         // countOrNull() only returns null for legacy batch implementations
         assertThat(view.numRecords()).isEqualTo(1);
@@ -132,7 +134,7 @@ class BatchViewTest {
         List<MutableRecordBatch> batches = new ArrayList<>();
         records.batches().forEach(batches::add);
         assertThat(batches).hasSize(1);
-        return new BatchViewImpl(batches.get(0));
+        return new BatchViewImpl(batches.get(0), 0);
     }
 
     private static byte[] bytes(String s) {

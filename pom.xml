@@ -268,6 +268,15 @@
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchTransform.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordTransform.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFrames.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEncoder.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/AsyncTransformDriver.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/TransformOptions.java</exclude>
+                                    <exclude>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFramesTest.java</exclude>
+                                    <exclude>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFramesAsyncTest.java</exclude>
+                                    <exclude>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEncoderTest.java</exclude>
                                 </excludes>
                             </licenseSet>
                             <licenseSet>
@@ -282,6 +291,15 @@
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchTransform.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordTransform.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFrames.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEncoder.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/AsyncTransformDriver.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/TransformOptions.java</include>
+                                    <include>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFramesTest.java</include>
+                                    <include>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/RecordFramesAsyncTest.java</include>
+                                    <include>src/test/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEncoderTest.java</include>
                                 </includes>
                             </licenseSet>
                         </licenseSets>

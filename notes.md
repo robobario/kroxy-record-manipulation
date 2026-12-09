@@ -2,7 +2,7 @@
 
 Scratchpad for discoveries made while building the filter, with sources, so we can
 follow up later. Not a plan; entries may be superseded. Dated 2026-12-09 (P1 port of
-the L0 read model & edit types).
+the L0 read model & edit types; §5 extended for the P2 port of frames, encoder and driver).
 
 ## 1. `countOrNull()` and the legacy (v0/v1) record formats
 
@@ -49,14 +49,13 @@ the L0 read model & edit types).
 
 **Consequences / follow-ups:**
 
-- P2 encoder: `BatchEncoder.encode()` handles `magic < V2` by copying the batch
-  **verbatim** ("The bespoke encoder only understands v2"). That silently discards any
-  edits computed for the batch's records — contrary to the plan's "never silently drop
-  configuration" rule. When P2 ports the encoder, decide deliberately: recommended is to
-  fail closed with attribution (e.g. `IllegalStateException`/transform failure naming the
-  batch) when a legacy batch arrives with any non-keep edit, plus at minimum a WARN +
-  metric. Passthrough-verbatim with metric would be the lenient alternative. Also note
-  views were still materialized (decode is paid for) before the verbatim copy happens.
+- **Legacy-format decision (implemented in P2)**: `BatchEncoder.encode()` now fails closed — an
+  `IllegalStateException` naming the magic and base offset when a legacy (magic < v2) batch reaches it carrying
+  any non-keep edit (the bespoke encoder only understands v2, so a verbatim copy would silently drop the edits).
+  A legacy batch whose edits are all no-ops (the pristine path pre-filters to `batch.writeTo` anyway) still copies
+  verbatim. Metrics/WARN land with the filter phases; until then the exception is the attribution carrier.
+  Tested (magic v1 batch built via `MemoryRecords.withRecords((byte) 1, ...)` — the claim below that legacy
+  batches cannot be built in tests turned out to be wrong for the non-transactional, non-zstd case).
 - `RecordViewImpl` assumes `Record` instances; `LegacyRecord` implements `Record`, so
   viewing works, but `sizeInBytes`/delta encoding semantics differ — don't rely on
   view-based size for legacy batches in the encoder.
@@ -93,18 +92,41 @@ record of intent, this deviation is worth reconciling there.
   BOM) for `RecordTestUtils.abortTransactionControlBatch`; `junit-bom` 5.14.4 and
   `assertj-core` 3.27.7 managed in the parent pom (aligned with upstream Kroxylicious's
   versions).
-- Vendored `MemoryRecords.withRecords(...)` overloads use `TimestampType.CREATE_TIME` and
-  magic v2 only; there is no public API for building legacy batches in tests.
+- The `withRecords(byte magic, ...)` overloads accept a magic other than v2 — a magic v1
+  batch can be built in tests (non-transactional, no zstd, no delete horizon) and is used
+  by the P2 legacy fail-closed test. Magic v0 needs `NO_TIMESTAMP_TYPE`.
 - Control batch via `RecordTestUtils.abortTransactionControlBatch(0)` builds an
   end-txn-marker control batch with 1 record; `isControlBatch() == true`.
 
 ## 5. Engine port status (context for follow-ups)
 
 - P1 (read model & edits) landed: see commit `5ebdd98`.
-- Deferred by design: `BatchView.batchOrdinal()` and the `RecordFrames.of` type check →
-  P2; `RecordEdit.andThen` / `RecordEdit.resolve()` / `ResolvedRecord` → P3;
-  delete-horizon × timestamp-edit rejection is P2 behaviour (fail-closed) to carry a
-  unit test for.
-- The `RecordFrames.of` blind `ClassCastException` in the investigation becomes the
-  P2/P6 checked failure with a clear message (recorded here because it confused the first
-  read of the port).
+- P2 (frames, encoder, async driver) landed: see git log for `feat(records): P2`.
+  - `recordsBuffer()` does **not** exist in the published `kroxylicious-api:0.25.1` jar (it lives only in
+    the kroxy-dm fork's working tree, against which the investigation compiled; `RECORDS_OFFSET` is package-private
+    there). The encoder reconstructs the raw record block via `writeTo(ByteBuffer)` + slice at the public
+    `RECORD_BATCH_OVERHEAD` — one memcpy per edited uncompressed batch, never a correctness concession.
+    If a released artifact ever exposes the block slice publicly, drop the copy.
+  - Issue-gate fix as planned, but the gate uses in-flight accounting (`issued - resolved < W`) for issuing
+    records of an open batch, while opening a *new* batch gates on admitted-not-emitted (`issued - emitted < W`).
+    Gating per-record issue on `issued - emitted` would deadlock for a batch larger than W (nothing can emit
+    until the batch's records resolve). W is now a hard bound on concurrent transforms even mid-batch; decoded
+    records held are bounded by W + the batch currently open (W + decoded batch) — `TransformOptions` javadoc
+    says exactly this. `windowBoundsConcurrentTransformsWithinASingleOversizedBatch` pins the behaviour.
+  - Sync `RecordTransform` deleted; `AsyncRecordTransform` renamed to `RecordTransform`; sync `apply*`
+    terminals and `InternalRecordTransform` deleted. Synchronous = `completedFuture`.
+  - `BatchView.batchOrdinal()`: 0-based index among data (non-control) batches in wire order, -1 for control
+    batches; assigned consistently by `RecordFrames.batches()` and by the async driver (both share the count
+    the same way). Tested through `batches()` and through the transform's view.
+  - `RecordFrames.of`: null → `NullPointerException`; non-`MemoryRecords` → `IllegalArgumentException` naming the
+    actual class.
+  - Delete-horizon × timestamp-edit rejection carries a unit test (`deleteHorizonBatchWithTimestampShiftFailsClosed`);
+    a delete-horizon batch built via `MemoryRecordsBuilder(..., deleteHorizonMs)` round-trips with record edits.
+  - New `package-info.java` in the package makes `@NonNull` the package default (spotbugs `@DefaultAnnotation`
+    trio, same convention as Kroxylicious); CONTRIBUTING.md now requires it of every package. SpotBugs flagged
+    four issues under the new default, all fixed honestly (no exclusions).
+  - The encoder's double decompression is still functionally unchanged; the javadoc on `decompressedBlock`
+    documents it and the follow-up (P9 accounts for it via the decode-time cap; threading the already-decoded
+    block through is a deferred optimisation).
+- Deferred by design: `RecordEdit.andThen` / `RecordEdit.resolve()` / `ResolvedRecord` → P3. The `RecordFrames.of`
+  type check and `BatchView.batchOrdinal()` landed in P2 as planned.

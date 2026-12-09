@@ -28,6 +28,14 @@ mvn formatter:format impsort:sort
   headers and are excluded from the header check. Do not strip those headers.
 - **Ported code.** Code ported from Kroxylicious retains its `Copyright Kroxylicious
   Authors.` header (Apache-2.0) — do not rewrite it away.
+- **Package-info and nullness.** Every package under `src/main/java` ships a
+  `package-info.java` with a short package Javadoc and the spotbugs nullness annotations
+  that make `@NonNull` the default: `@ReturnValuesAreNonnullByDefault`,
+  `@DefaultAnnotationForParameters(NonNull.class)` and `@DefaultAnnotation(NonNull.class)`
+  (same convention as Kroxylicious). Opt out explicitly with
+  `edu.umd.cs.findbugs.annotations.Nullable` — never jsr305. New packages and modules
+  must include one from their first commit; new package-info files for new modules belong
+  in the same change that adds their first source file.
 - **Commit messages.** Use conventional-commit-style prefixes where practical
   (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `build:`), matching Kroxylicious practice.
 - **Sign-off.** Every commit must carry a `Signed-off-by:` trailer (`git commit -s`),
