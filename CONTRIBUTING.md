@@ -42,7 +42,9 @@ mvn formatter:format impsort:sort
   behaviour is unspecified on purpose, so we can change it later. Keep it minimal: every
   documented promise is one we are stuck with. package-info files carry a short package
   Javadoc (optionally a minimal worked example), not a manual — prose guides live in the
-  release docs (P14).
+  release docs. Commit messages and planning shorthand must not leak into public Javadoc:
+  docs ship as standalone reference and must make sense to a reader who has read none of
+  the planning documents.
 - **Commit messages.** Use conventional-commit-style prefixes where practical
   (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `build:`), matching Kroxylicious practice.
 - **Sign-off.** Every commit must carry a `Signed-off-by:` trailer (`git commit -s`),

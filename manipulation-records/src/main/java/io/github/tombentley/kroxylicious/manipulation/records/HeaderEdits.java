@@ -119,7 +119,7 @@ public final class HeaderEdits {
 
     /**
      * Replace the record's headers wholesale with the given list.
-     * @param headers the replacement headers
+     * @param headers the replacement headers (must not contain {@code null} elements)
      * @return the edit
      */
     public static HeaderEdits replaceWith(List<Header> headers) {

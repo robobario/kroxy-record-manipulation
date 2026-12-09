@@ -51,8 +51,8 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * <p>Legacy (magic &lt; v2) batches are understood only well enough to be copied through verbatim, and then only
  * when every edit is a no-op. A legacy batch carrying any non-keep edit fails the transform with an
  * {@link IllegalStateException} naming the batch (fail-closed): the alternative — a verbatim copy — would silently
- * discard the computed edits, and no configuration is ever allowed to vanish on the floor. Until the filter's
- * metrics land (P6+) the exception itself is the attribution carrier: it fails the transform and names the batch.</p>
+ * discard the computed edits, and no configuration is ever allowed to vanish on the floor. The exception is all
+ * the attribution available at this layer: it fails the transform and names the batch in its message.</p>
  */
 final class BatchEncoder {
 
@@ -239,9 +239,9 @@ final class BatchEncoder {
      * Returns the decompressed record block.
      *
      * <p>Note: this re-reads the whole block with {@code readAllBytes()} even though the record iterator already
-     * decompressed it once to produce the views — the double decompression is a known (bounded) cost this iteration
-     * deliberately keeps. It is accounted for by the decode-time cap in the memory-budget work (P9); threading the
-     * already-decoded block through instead is a recorded follow-up, not part of this engine's public shape.</p>
+     * decompressed it once to produce the views — a known cost this class deliberately keeps. An optimisation
+     * that threads the already-decoded block through instead is a possible follow-up, not part of this class's
+     * contract.</p>
      */
     private static ByteBuffer decompressedBlock(DefaultRecordBatch source, CompressionType sourceType) {
         if (sourceType == CompressionType.NONE) {

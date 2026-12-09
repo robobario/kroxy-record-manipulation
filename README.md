@@ -4,7 +4,7 @@
 
 A [Kroxylicious](https://kroxylicious.io/) filter plugin that rewrites Kafka records in
 flight — masking, header injection, recompression, and groundwork for record encryption
-and signing — as an ordered fold of single-purpose plugins.
+and signing — as an ordered pipeline of single-purpose plugins.
 
 > **Status: early development.** This project is being built in phases; it is not ready
 > for production use yet. The design and phase plan live in `plan-manipulation.md` in
@@ -16,13 +16,13 @@ and signing — as an ordered fold of single-purpose plugins.
 
 | Module | Description |
 |---|---|
-| `manipulation-records` | L0 engine: views, edits, encoder, async bounded-window driver (ported from Kroxylicious) |
-| `manipulation-spi` | L1 record-scope plugin SPI |
-| `manipulation-payload-spi` | L2 payload-scope plugin SPI (self-contained) |
+| `manipulation-records` | Core engine: batch/record views, edit model, byte-splicing encoder, async bounded-window driver (ported from Kroxylicious) |
+| `manipulation-spi` | Record-scope plugin SPI (a plugin transforms whole records) |
+| `manipulation-payload-spi` | Payload-scope plugin SPI (a plugin transforms one field's bytes; self-contained) |
 | `manipulation-sdk` | SDK helpers for plugin authors |
 | `manipulation-budget` | Inflight byte-permit budget bounding record-processing memory |
 | `manipulation-filter` | The Kroxylicious filter plugin itself |
-| `manipulation-plugins` | Built-in L1 plugins (e.g. `InjectHeader`, `OnError`) |
+| `manipulation-plugins` | Built-in plugins (e.g. `InjectHeader`, `OnError`) |
 | `manipulation-format-json` | JSON (Jackson 2) payload codec and field operations |
 | `manipulation-test-plugins` | Scripted/recording plugins for unit and integration tests |
 | `manipulation-it` | Integration tests against a real proxy and Kafka cluster |

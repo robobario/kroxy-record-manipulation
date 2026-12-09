@@ -93,6 +93,9 @@ public interface BatchView {
 
     /**
      * {@return the number of records in the batch}
+     *
+     * <p>For legacy (magic &lt; 2) batches the count is not stored and this returns {@code 0}; do not use it
+     * to validate a legacy batch. Control batches report the control record ({@code 1}).</p>
      */
     int numRecords();
 

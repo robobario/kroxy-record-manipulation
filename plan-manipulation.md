@@ -129,10 +129,12 @@ Principles (carried from `../kroxy-dm/plan-spi-layers.md`):
    request/response fails → connection closed (or, for `onError != fail`, the explicit
    per-direction policy; §4.4). Nothing partial is emitted.
 6. Javadoc is the contract with API clients — it is never documentation of the
-   implementation. Document only what a caller must know to use an API correctly
-   (including, where useful, what they must NOT assume); everything else lives in
-   regular comments or nowhere. Fewer documented promises = more freedom to change
-   later. Unspecified behaviour is unspecified on purpose.
+   implementation, and it never references the plan (no phase numbers, no layer
+   shorthand): docs ship as standalone reference and must make sense to a reader who has
+   read none of the planning documents. Document only what a caller must know to use an
+   API correctly (including, where useful, what they must NOT assume); everything else
+   lives in regular comments or nowhere. Fewer documented promises = more freedom to
+   change later. Unspecified behaviour is unspecified on purpose.
 
 ### 3.1 L0 engine essentials (port + fix)
 

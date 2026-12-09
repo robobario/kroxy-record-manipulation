@@ -55,6 +55,10 @@ public final class RecordEdit {
     /**
      * Drop the record from the output. Safe on the consume path (mirrors log compaction); survivors keep
      * their original offsets.
+     *
+     * <p>The engine applies the drop wherever it is returned — it does not know whether this is a produce or
+     * a fetch flow. Rejecting produce-side drops and enforcing any per-direction policy is the caller's
+     * responsibility (the filter layer validates direction), not the engine's.</p>
      * @return the edit
      */
     public static RecordEdit drop() {
@@ -180,7 +184,7 @@ public final class RecordEdit {
 
         /**
          * Replace the record's headers wholesale.
-         * @param headers the replacement headers
+         * @param headers the replacement headers (must not contain {@code null} elements)
          * @return this builder
          */
         public Builder setHeaders(List<Header> headers) {

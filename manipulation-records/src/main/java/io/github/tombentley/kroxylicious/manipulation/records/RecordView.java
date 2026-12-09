@@ -66,6 +66,9 @@ public interface RecordView {
     /**
      * {@return the record's full on-wire size in bytes (length varint + body), as it appears in the
      * decompressed record block}
+     *
+     * <p>For legacy (magic &lt; 2) records this does not describe the on-wire encoding reliably; do not use
+     * it for slicing or size accounting of legacy batches.</p>
      */
     int sizeInBytes();
 }

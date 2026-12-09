@@ -125,12 +125,21 @@ public final class RecordFrames {
     }
 
     /**
-     * Apply a produce-path record transform asynchronously, writing the result into {@code out}.
-     * @param transform the async record transform
-     * @param out the output buffer
+     * Apply a record transform asynchronously, writing the result into {@code out}.
+     *
+     * <p>Ownership: on successful completion the returned {@link MemoryRecords} wraps {@code out}'s buffer —
+     * the caller must not read from or write to it afterwards, nor hand it to any other operation. If the stage
+     * completes exceptionally, {@code out} holds partial data and must be discarded.</p>
+     *
+     * <p>Fail-closed: if any record or batch transform fails, or a batch cannot be encoded, the stage completes
+     * exceptionally and nothing partial is emitted. The type and structure of the exception (and any wrapping)
+     * are unspecified; callers must not rely on them.</p>
+     *
+     * @param transform the record transform
+     * @param out the output buffer (consumed on success; discarded on failure)
      * @param options the window size and assembly executor
-     * @return a stage completing with the transformed records (or completing exceptionally if any record
-     *         transform fails)
+     * @return a stage completing with the transformed records, or completing exceptionally if any record
+     *         transform fails
      */
     public CompletionStage<MemoryRecords> applyAsync(RecordTransform transform,
                                                      ByteBufferOutputStream out,
@@ -139,13 +148,22 @@ public final class RecordFrames {
     }
 
     /**
-     * Apply a produce-path batch and record transform asynchronously, writing the result into {@code out}.
+     * Apply a batch and record transform asynchronously, writing the result into {@code out}.
+     *
+     * <p>Ownership: on successful completion the returned {@link MemoryRecords} wraps {@code out}'s buffer —
+     * the caller must not read from or write to it afterwards, nor hand it to any other operation. If the stage
+     * completes exceptionally, {@code out} holds partial data and must be discarded.</p>
+     *
+     * <p>Fail-closed: if any record or batch transform fails, or a batch cannot be encoded, the stage completes
+     * exceptionally and nothing partial is emitted. The type and structure of the exception (and any wrapping)
+     * are unspecified; callers must not rely on them.</p>
+     *
      * @param batchTransform the batch transform
-     * @param transform the async record transform
-     * @param out the output buffer
+     * @param transform the record transform
+     * @param out the output buffer (consumed on success; discarded on failure)
      * @param options the window size and assembly executor
-     * @return a stage completing with the transformed records (or completing exceptionally if any record
-     *         transform fails)
+     * @return a stage completing with the transformed records, or completing exceptionally if any record
+     *         transform fails
      */
     public CompletionStage<MemoryRecords> applyAsync(BatchTransform batchTransform,
                                                      RecordTransform transform,

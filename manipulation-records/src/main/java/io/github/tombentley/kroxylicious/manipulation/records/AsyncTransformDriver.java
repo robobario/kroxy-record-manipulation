@@ -191,6 +191,8 @@ final class AsyncTransformDriver {
 
     private void issueRecord(Slot slot, int index) {
         BatchView batchView = Objects.requireNonNull(slot.batchView);
+        // The interface declares the stage @Nullable: a buggy plugin may return null at runtime, and the
+        // driver fails closed with attribution rather than surfacing a bare NPE.
         CompletionStage<RecordEdit> stage = transform.transform(batchView, slot.views.get(index));
         if (stage == null) {
             // Fail closed with attribution, not a naked NPE inside marshal().

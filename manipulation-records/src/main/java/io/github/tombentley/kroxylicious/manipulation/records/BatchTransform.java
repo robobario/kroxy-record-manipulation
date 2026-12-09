@@ -9,6 +9,11 @@ package io.github.tombentley.kroxylicious.manipulation.records;
 /**
  * Computes a {@link BatchEdit} for each batch. Batch-level edits (compression, batch-wide timestamp transforms)
  * are an independent axis from per-record edits and compose with them.
+ *
+ * <p>Invoked synchronously by the bounded-window driver, in batch order, on the thread that invokes
+ * {@code applyAsync} (the assembly executor, see {@link TransformOptions}) — before any record of the batch
+ * is transformed, and never for control batches. It must be fast and must not block; if it throws, the stage
+ * completes exceptionally and nothing partial is emitted.</p>
  */
 @FunctionalInterface
 public interface BatchTransform {
