@@ -19,13 +19,37 @@
 
     <artifactId>manipulation-spi</artifactId>
 
-    <name>Record Manipulation — L1 Record-scope SPI</name>
-    <description>L1 record-scope plugin SPI: RecordTransform, RecordTransformService, StepOutcome and the fold contract.</description>
+    <name>Record Manipulation — Record-scope Plugin SPI</name>
+    <description>Record-scope plugin SPI: RecordTransform, RecordTransformService, StepOutcome and the fold contract.</description>
+
+    <properties>
+        <api.compat.skip>false</api.compat.skip>
+    </properties>
 
     <dependencies>
         <dependency>
             <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
             <artifactId>manipulation-records</artifactId>
+        </dependency>
+        <!-- For PluginConfigurationException, thrown by configure() to fail startup fast -->
+        <dependency>
+            <groupId>io.kroxylicious</groupId>
+            <artifactId>kroxylicious-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.spotbugs</groupId>
+            <artifactId>spotbugs-annotations</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

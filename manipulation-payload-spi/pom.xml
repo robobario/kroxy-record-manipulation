@@ -22,4 +22,8 @@
     <name>Record Manipulation — L2 Payload-scope SPI</name>
     <description>L2 payload-scope plugin SPI: Payload, PayloadCodec, CodecTag, PayloadContext. Self-contained; no kroxylicious coupling.</description>
 
+    <properties>
+        <api.compat.skip>false</api.compat.skip>
+    </properties>
+
 </project>

@@ -86,9 +86,13 @@
         <impsort-maven-plugin.goal>sort</impsort-maven-plugin.goal>
         <license-maven-plugin.version>5.1.2</license-maven-plugin.version>
         <maven-release-plugin.version>3.1.1</maven-release-plugin.version>
+        <japicmp-maven-plugin.version>0.26.1</japicmp-maven-plugin.version>
 
         <skipTests>false</skipTests>
         <skipITs>${skipTests}</skipITs>
+        <!-- api-compat profile: set to false only in the modules that publish a public API
+             (manipulation-records, manipulation-spi, manipulation-payload-spi). -->
+        <api.compat.skip>true</api.compat.skip>
     </properties>
 
     <dependencyManagement>
@@ -347,6 +351,12 @@
                         <projectVersionPolicyId>default</projectVersionPolicyId>
                     </configuration>
                 </plugin>
+                <!-- API-compatibility checking; see the api-compat profile in the modules that publish an API -->
+                <plugin>
+                    <groupId>com.github.siom79.japicmp</groupId>
+                    <artifactId>japicmp-maven-plugin</artifactId>
+                    <version>${japicmp-maven-plugin.version}</version>
+                </plugin>
             </plugins>
         </pluginManagement>
 
@@ -527,6 +537,56 @@
     </build>
 
     <profiles>
+        <!--
+            API-compatibility check for the published API modules (records, spi, payload-spi), against the last
+            released artifact. There is no released artifact to compare against until 0.1.0 is published, so this
+            activates only when -Dapi.compat.reference.version=<released-version> is passed; CI passes it from
+            0.1.0 onwards. Until then the build behaves as if the check did not exist. Once active, an API break
+            fails the build. Pass the last released version, never the project's own version — same-version
+            references silently degenerate to comparing the build against itself. Modules without an API (no jar,
+            or empty jar) are skipped via api.compat.skip=true, which only the API modules opt out of.
+        -->
+        <profile>
+            <id>api-compat</id>
+            <activation>
+                <property>
+                    <name>api.compat.reference.version</name>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>com.github.siom79.japicmp</groupId>
+                        <artifactId>japicmp-maven-plugin</artifactId>
+                        <configuration>
+                            <skip>${api.compat.skip}</skip>
+                            <oldVersion>
+                                <dependency>
+                                    <groupId>${project.groupId}</groupId>
+                                    <artifactId>${project.artifactId}</artifactId>
+                                    <version>${api.compat.reference.version}</version>
+                                    <type>jar</type>
+                                </dependency>
+                            </oldVersion>
+                            <parameter>
+                                <accessModifier>public</accessModifier>
+                                <breakBuildBasedOnSemanticVersioningForMajorVersionZero>true</breakBuildBasedOnSemanticVersioningForMajorVersionZero>
+                                <breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+                            </parameter>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>check-api-compatibility</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>cmp</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <profile>
             <id>release</id>
             <build>

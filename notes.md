@@ -160,3 +160,42 @@ record of intent, this deviation is worth reconciling there.
     single-line annotation; keep annotations short and simple. Javadoc doclint for records wants `@param` on
     the type declaration, not just on the compact constructor.
   - `mvn -pl manipulation-records javadoc:javadoc` is clean (0 warnings/errors) as of this commit.
+
+## 7. L1 SPI status (context for P5+)
+
+- P4 (L1 SPI module) landed: see git log for `feat(spi): P4`.
+  - `manipulation-spi` depends on `manipulation-records` (BatchView/RecordView/RecordEdit/ResolvedRecord) and,
+    explicitly, on `kroxylicious-api` (compile scope) for `io.kroxylicious.proxy.plugin.PluginConfigurationException`,
+    which `RecordTransformService.configure` declares — the same idiom kroxylicious's `FilterFactory` uses to fail
+    startup fast. Public API references to kroxylicious types are nothing new here: `BatchView` already exposes
+    `io.kroxylicious.kafka.common.record.internal.CompressionType`. `ResolvedRecord` stays in
+    `manipulation-records` (it is the return type of `RecordEdit.resolve()`); no cycle.
+  - `TransformException` is final with two factories (`permanent`, `dependency`) and a nested `Category` enum
+    (`PERMANENT`/`DEPENDENCY`) — the split the error-policy `respond` path needs to pick the response error code
+    (permanent → INVALID_RECORD, dependency → UNKNOWN_SERVER_ERROR). Closing the category set in one final class
+    keeps plugins from inventing their own categories; the message is the
+    attribution carrier for humans.
+  - `StageInput.resolved()` is defined only when the pending outcome is a non-drop `StepEdit`; otherwise it
+    throws `IllegalStateException` (mirrors `RecordEdit.resolve()`). Steps that absorb failures and steps that
+    sign must branch on the pending outcome before calling it. The drop-on-pending short-circuit point is the
+    fold (P7).
+  - The sealed `StepOutcome` is documented as fixed for the lifetime of an SPI major version — an extra promise,
+    but it keeps consumer `switch`es exhaustive and is consistent with additive-only SPI evolution.
+  - `TransformInitializationContext` is the investigation's interface ported (Kroxylicious Authors header):
+    `serviceClient` (owned by something else; do not close) vs `pluginInstance` (caller owns the lifecycle).
+    Unknown names fail with an *unspecified* unchecked exception, deliberately.
+  - `RecordTransform`/`StageInput` have the same simple names as concepts in the engine layer by design: the SPI
+    is the plugin-author-facing surface; the engine's own `RecordTransform` (in `manipulation-records`) remains
+    the driver's internal-ish seam. Java namespaces keep them apart; javadoc disambiguates in prose.
+  - japicmp baseline: `api-compat` profile in the parent pom activates on `-Dapi.compat.reference.version=<released>`;
+    only `manipulation-records`, `manipulation-spi` and `manipulation-payload-spi` opt out of `api.compat.skip`
+    (the rest skip, incl. pom packaging). Verified locally against a synthetic local-only `0.0.0-baseline` jar:
+    identical build passes; removing `TransformException.category()` fails with `METHOD_REMOVED`. Gotcha: when the
+    reference equals the project's own version, japicmp silently resolves the reference to the reactor's target
+    jar and compares the build against itself — CI must pass the *last released* version (wired in P14). Before
+    0.1.0 exists the check does not run; that is inherent, not a gap.
+  - SpotBugs: `StepFailure` needed class-level `EI_EXPOSE_REP` + constructor-level `EI_EXPOSE_REP2` suppressions
+    (the cause is the payload; same argument as `ResolvedRecord` in P3).
+  - `mvn -pl manipulation-spi javadoc:javadoc` is clean (0 warnings/errors). The records-module's "no warnings"
+    held only after `mvn -N install` — javadoc falls back to a parse path with spurious `no comment` warnings
+    when the records dependency's parent pom is absent from the local repo.

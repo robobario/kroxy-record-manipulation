@@ -22,6 +22,10 @@
     <name>Record Manipulation — L0 Engine</name>
     <description>L0 engine for the record manipulation filter: views, edits, encoder and the async bounded-window driver. Ported from Kroxylicious.</description>
 
+    <properties>
+        <api.compat.skip>false</api.compat.skip>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>io.kroxylicious</groupId>
