@@ -445,7 +445,7 @@ resolution, `BatchEdit` modes and mutual exclusion, view framing metadata. The
 encode/splice scaffolding tests for the non-compressed case were **deferred to P2**
 (they require the encoder).
 
-**P2 — L0 engine, part 2: frames, encoder, driver** (`manipulation-records`).
+**P2 — L0 engine, part 2: frames, encoder, driver** (`manipulation-records`). *Landed* — commit `e87dc75`.
 Port `RecordFrames`, `BatchEncoder` (pristine fast path, splice, header-only timestamp
 shift, empty-batch retention, control batches verbatim, delete-horizon × timestamp
 rejection), `AsyncTransformDriver`, `TransformOptions`, `RecordFrames.of` null/type
@@ -461,7 +461,8 @@ Also fold in the legacy-format decision recorded in `notes.md` §1: the investig
 `BatchEncoder.encode` copies `magic < V2` batches verbatim, which would silently discard
 any edits computed for them — decide deliberately (fail closed with attribution when a
 legacy batch carries a non-keep edit, or passthrough with metric + WARN) rather than
-inherit the silent discard.
+inherit the silent discard. *(Done: fail closed with attribution, per the notes.md §1
+recommendation.)*
 
 **P3 — Edit algebra** (`manipulation-records`).
 `RecordEdit.andThen` (scalar last-writer-wins; header patch concat; later `REPLACE_ALL`
