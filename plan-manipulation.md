@@ -482,7 +482,7 @@ load-bearing invariant); timestamp SET/SHIFT interplay. Also landed as part of t
 phase: `ResolvedRecord` key/value are enforced read-only views (`asReadOnlyBuffer`);
 `resolve()` on a drop throws `IllegalStateException`.
 
-**P4 — L1 SPI module** (`manipulation-spi`).
+**P4 — L1 SPI module** (`manipulation-spi`). *Landed* — commit `396c5b4`.
 Depends on `manipulation-records` (for `BatchView`/`RecordView`/`RecordEdit`/`ResolvedRecord`).
 `RecordTransformService`, `RecordTransform`, `StageInput`,
 `StepOutcome`/`StepEdit`/`StepFailure`, `TransformException` (`permanent(...)` /
@@ -496,7 +496,13 @@ carries a minimal worked example of the intended usage so the contract is discov
 without prose. `ResolvedRecord`
 stays in `manipulation-records` (it is the return type of `RecordEdit.resolve()`);
 `manipulation-spi` imports it from there — no cycle. API-only: no
-behaviour. *Tests*: compile-level API tests (service loader wiring), javadoc lint;
+behaviour. Also landed as part of the phase: `TransformException` is final with a frozen
+`Category` enum (`permanent`/`dependency` factories); `StageInput.resolved()` throws
+`IllegalStateException` unless the pending outcome is a non-drop `StepEdit` (mirrors
+`RecordEdit.resolve()`); the sealed `StepOutcome` is documented as fixed for the lifetime
+of an SPI major version; the `api-compat` japicmp profile is wired (activates on
+`-Dapi.compat.reference.version=<released>`; only the API modules opt in). CI passes the
+last released version from 0.1.0 onwards (P14). *Tests*: compile-level API tests (service loader wiring), javadoc lint;
 `japicmp` baseline established from day one so accidental API breaks fail the build.
 
 **P5 — L2 SPI module** (`manipulation-payload-spi`).
