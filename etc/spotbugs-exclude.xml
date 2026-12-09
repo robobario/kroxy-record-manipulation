@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+
+    Copyright Record Manipulation Contributors.
+
+    Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+
+-->
+<FindBugsFilter>
+    <!-- Nothing excluded yet. Add entries (with a comment explaining why) only when SpotBugs
+         reports a demonstrated false positive. -->
+</FindBugsFilter>

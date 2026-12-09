@@ -1,0 +1,54 @@
+# Record Manipulation filter for Kroxylicious
+
+[![CI](https://github.com/tombentley/kroxy-record-manipulation/actions/workflows/ci.yml/badge.svg)](https://github.com/tombentley/kroxy-record-manipulation/actions/workflows/ci.yml)
+
+A [Kroxylicious](https://kroxylicious.io/) filter plugin that rewrites Kafka records in
+flight — masking, header injection, recompression, and groundwork for record encryption
+and signing — as an ordered fold of single-purpose plugins.
+
+> **Status: early development.** This project is being built in phases; it is not ready
+> for production use yet. The design and phase plan live in `plan-manipulation.md`
+> (kept alongside the explorative work in the Kroxylicious fork this project was split
+> out from). Nothing here is stable; APIs will change.
+
+## Modules
+
+| Module | Description |
+|---|---|
+| `manipulation-records` | L0 engine: views, edits, encoder, async bounded-window driver (ported from Kroxylicious) |
+| `manipulation-spi` | L1 record-scope plugin SPI |
+| `manipulation-payload-spi` | L2 payload-scope plugin SPI (self-contained) |
+| `manipulation-sdk` | SDK helpers for plugin authors |
+| `manipulation-budget` | Inflight byte-permit budget bounding record-processing memory |
+| `manipulation-filter` | The Kroxylicious filter plugin itself |
+| `manipulation-plugins` | Built-in L1 plugins (e.g. `InjectHeader`, `OnError`) |
+| `manipulation-format-json` | JSON (Jackson 2) payload codec and field operations |
+| `manipulation-test-plugins` | Scripted/recording plugins for unit and integration tests |
+| `manipulation-it` | Integration tests against a real proxy and Kafka cluster |
+
+## Requirements
+
+- JDK 21+
+- Maven 3.8.8+
+
+The project pins a single `kroxylicious.version` property (currently **0.25.1**) for all
+Kroxylicious artifacts it consumes. The filter is a normal Kroxylicious plugin loaded from
+an external jar on the proxy's classpath — no changes to `kroxylicious-runtime` or
+`kroxylicious-api` are required. Because it consumes Kroxylicious's internal record model
+(`io.kroxylicious.kafka.common.record.internal.*` and generated message classes), the pinned
+version must match (or be compatible with) the Kroxylicious deployment you run.
+
+## Build
+
+```shell
+mvn verify
+```
+
+This runs the build, checkstyle, SpotBugs, license-header and formatter checks.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). This project is derived from the
+[Kroxylicious](https://github.com/kroxylicious/kroxylicious) project; portions are
+ported from it and retain the original Kroxylicious Authors copyright headers.
+See [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+
+    Copyright Record Manipulation Contributors.
+
+    Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+        <artifactId>manipulation-parent</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>manipulation-it</artifactId>
+
+    <name>Record Manipulation — Integration Tests</name>
+    <description>Integration tests: a real Kroxylicious proxy and a real Kafka cluster, via io.kroxylicious.testing.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-filter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-plugins</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-format-json</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-test-plugins</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.kroxylicious.testing</groupId>
+            <artifactId>testing-junit5-extension</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>
