@@ -130,3 +130,33 @@ record of intent, this deviation is worth reconciling there.
     block through is a deferred optimisation).
 - Deferred by design: `RecordEdit.andThen` / `RecordEdit.resolve()` / `ResolvedRecord` → P3. The `RecordFrames.of`
   type check and `BatchView.batchOrdinal()` landed in P2 as planned.
+
+## 6. Edit algebra status (context for P4+)
+
+- P3 (edit algebra) landed: see git log for `feat(records): P3`.
+  - `RecordEdit.andThen` + `ResolvedRecord` as planned. Internals: `FieldEdits.andThen` (scalars
+    last-writer-wins including clears; headers composed) and `HeaderEdits.andThen` (PATCH∘PATCH concatenates
+    op lists; an earlier REPLACE_ALL followed by a PATCH folds eagerly — the patch is applied over the
+    replacement at composition time; any later REPLACE_ALL supersedes all earlier header state). Drops are
+    sticky across `andThen`.
+  - `ResolvedRecord` key/value are read-only views via `asReadOnlyBuffer()` (zero copy) — enforced, not just
+    contractual. The `Header[]` array cannot be made read-only in Java (no read-only array type; `Header`
+    hands out its `byte[]` by reference), so it stays contractual, consistent with `RecordView.headers()`.
+  - Read-only buffer semantics, verified against the JDK and pinned by test: content-modifying calls (the
+    `put` family, `compact`) throw `ReadOnlyBufferException`; `position`/`limit`/`flip()`/`clear()`/`rewind()`
+    do NOT (they only move indices on the view). An earlier javadoc draft claimed otherwise — caught by test.
+  - `resolve()` on a drop edit throws `IllegalStateException` (a dropped record is not written, so there is
+    no resolved form). The P7 fold holds the pending edit, so it can short-circuit instead of calling
+    `resolve()` for dropped records.
+  - `ResolvedRecord.timestamp()` is always the original record's timestamp — `resolve()` has no view of the
+    `BatchEdit` axis; SET/SHIFT are applied by the encoder at encode time. The parity tests pin key/value/
+    headers across all five codecs × nine edit kinds, and pin the SET/SHIFT interplay explicitly.
+  - Parity invariant as planned: for every codec × edit kind, the batch the encoder writes decodes to exactly
+    what `resolve()` reports (`RecordEditParityTest`).
+  - SpotBugs: `ResolvedRecord` needed `EI_EXPOSE_REP` (class) + `EI_EXPOSE_REP2` (compact constructor)
+    suppressions — the exposure is the API's documented purpose. `etc/spotbugs-exclude.xml` stays empty by
+    design; the suppressions carry justifications.
+  - impsort-maven-plugin 1.13.0 chokes on string concatenation inside a multi-line annotation and rewrote a
+    single-line annotation; keep annotations short and simple. Javadoc doclint for records wants `@param` on
+    the type declaration, not just on the compact constructor.
+  - `mvn -pl manipulation-records javadoc:javadoc` is clean (0 warnings/errors) as of this commit.

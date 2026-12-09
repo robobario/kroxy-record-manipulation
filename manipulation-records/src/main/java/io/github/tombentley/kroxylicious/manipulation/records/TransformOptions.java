@@ -42,7 +42,7 @@ public final class TransformOptions {
     }
 
     /**
-     * Creates a new builder. The default window size is {@code 1} until {@link #windowSize(int)} is called.
+     * Creates a new builder. The default window size is {@code 1} until {@link Builder#windowSize(int)} is called.
      * @return a new {@link Builder}
      */
     public static Builder builder() {

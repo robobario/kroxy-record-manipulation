@@ -8,6 +8,7 @@ package io.github.tombentley.kroxylicious.manipulation.records;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 import io.kroxylicious.kafka.common.header.Header;
@@ -85,6 +86,56 @@ public final class RecordEdit {
      */
     public boolean isDrop() {
         return drop;
+    }
+
+    /**
+     * Composes this edit with {@code after}: the result applies this edit's changes first, then {@code after}'s,
+     * over the same original record.
+     *
+     * <p>Scalar fields (key, value) are last-writer-wins: if {@code after} sets the key or value (or clears
+     * it), that wins; otherwise this edit's edit — if any — stands. Header patches compose in call order; a
+     * wholesale replacement in {@code after} supersedes all earlier header state. A drop in either operand
+     * makes the composed edit drop the record.</p>
+     *
+     * @param after the edit to compose after this one (never null)
+     * @return the composed edit
+     * @throws NullPointerException if {@code after} is null
+     */
+    public RecordEdit andThen(RecordEdit after) {
+        Objects.requireNonNull(after, "after");
+        boolean drop = this.drop || after.drop;
+        FieldEdits composed = fields.andThen(after.fields);
+        if (!drop && composed.isKeep()) {
+            return keep();
+        }
+        return new RecordEdit(composed, drop);
+    }
+
+    /**
+     * Resolves this edit over the given original record: the key, value, headers and timestamp that would be
+     * written for a kept record.
+     *
+     * <p>The key and value buffers in the result are read-only views sharing the slices produced by the edit;
+     * content-modifying calls throw {@link java.nio.ReadOnlyBufferException}. They must not be retained beyond
+     * the record's transform. The headers array may be the original record's array; treat it as read-only.</p>
+     *
+     * <p>The timestamp is always the original record's timestamp: this edit kind cannot change per-record
+     * timestamps. Batch-wide timestamp transforms are {@link BatchEdit}'s axis and are applied when the batch
+     * is encoded, not when a record is resolved.</p>
+     *
+     * @param original the record being edited (never null)
+     * @return the resolved record
+     * @throws NullPointerException if {@code original} is null
+     * @throws IllegalStateException if this edit drops the record — a dropped record is not written, so there
+     *         is nothing to resolve
+     */
+    public ResolvedRecord resolve(RecordView original) {
+        Objects.requireNonNull(original, "original");
+        if (drop) {
+            throw new IllegalStateException("a drop edit has no resolved form — the record is not written");
+        }
+        return new ResolvedRecord(fields.resolveKey(original), fields.resolveValue(original),
+                fields.resolveHeaders(original), original.timestamp());
     }
 
     /**

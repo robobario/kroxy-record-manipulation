@@ -163,6 +163,36 @@ public final class HeaderEdits {
         return result.toArray(new Header[0]);
     }
 
+    /**
+     * Composes this edit with {@code after}, such that {@code andThen(a, b).apply(h) == b.apply(a.apply(h))}
+     * for every input {@code h}.
+     *
+     * <p>A {@link Mode#REPLACE_ALL replace-all} in {@code after} supersedes this edit's entire effect. A
+     * replace-all in this edit followed by a patch in {@code after} is folded eagerly: the patch is applied over
+     * the replacement at composition time (a patch alone cannot express "apply these operations to that fixed
+     * list", since {@link #apply(Header[])} applies operations to its argument).</p>
+     */
+    HeaderEdits andThen(HeaderEdits after) {
+        if (isKeep()) {
+            return after;
+        }
+        if (after.isKeep()) {
+            return this;
+        }
+        if (after.mode == Mode.REPLACE_ALL) {
+            // A later wholesale replacement supersedes all earlier header state.
+            return after;
+        }
+        if (mode == Mode.REPLACE_ALL) {
+            // Patch over this fixed replacement: fold eagerly so the result is a single replace-all.
+            return HeaderEdits.replaceWith(List.of(after.apply(replacement.toArray(new Header[0]))));
+        }
+        List<Op> concatenated = new ArrayList<>(ops.size() + after.ops.size());
+        concatenated.addAll(ops);
+        concatenated.addAll(after.ops);
+        return new HeaderEdits(Mode.PATCH, List.copyOf(concatenated), List.of());
+    }
+
     private static void applyOp(List<Header> headers, Op op) {
         switch (op.type()) {
             case REMOVE_ALL -> headers.removeIf(h -> h.key().equals(op.key()));

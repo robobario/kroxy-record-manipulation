@@ -57,6 +57,38 @@ final class FieldEdits {
     }
 
     /**
+     * Composes this field edit with {@code after}, applying this edit's changes first. Scalar fields are
+     * last-writer-wins (an edit in {@code after} wins, including a clear); header edits compose in call order.
+     */
+    FieldEdits andThen(FieldEdits after) {
+        if (isKeep()) {
+            return after;
+        }
+        if (after.isKeep()) {
+            return this;
+        }
+        Builder builder = new Builder();
+        if (after.keyEdited) {
+            builder.keyEdited = true;
+            builder.key = after.key;
+        }
+        else if (keyEdited) {
+            builder.keyEdited = true;
+            builder.key = key;
+        }
+        if (after.valueEdited) {
+            builder.valueEdited = true;
+            builder.value = after.value;
+        }
+        else if (valueEdited) {
+            builder.valueEdited = true;
+            builder.value = value;
+        }
+        builder.headers = headers.andThen(after.headers);
+        return builder.build();
+    }
+
+    /**
      * Resolves the key to write for the given record.
      * @param record the record being transformed
      * @return the edited key if the key was edited, else the record's original key
