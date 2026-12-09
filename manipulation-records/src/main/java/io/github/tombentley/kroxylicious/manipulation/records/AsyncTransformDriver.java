@@ -192,6 +192,11 @@ final class AsyncTransformDriver {
     private void issueRecord(Slot slot, int index) {
         BatchView batchView = Objects.requireNonNull(slot.batchView);
         CompletionStage<RecordEdit> stage = transform.transform(batchView, slot.views.get(index));
+        if (stage == null) {
+            // Fail closed with attribution, not a naked NPE inside marshal().
+            throw new IllegalStateException("record transform returned a null stage for offset " + slot.views.get(index).offset()
+                    + " (batch ordinal " + batchView.batchOrdinal() + ")");
+        }
         issued++;
         marshal(stage).whenComplete((edit, error) -> onRecordDone(slot, index, edit, error));
     }
@@ -215,6 +220,13 @@ final class AsyncTransformDriver {
         }
         if (error != null) {
             fail(error);
+            return;
+        }
+        if (edit == null) {
+            // Fail closed with attribution: a completed stage carrying no edit is a plugin bug, not a keep().
+            fail(new IllegalStateException("record transform completed with a null edit for offset "
+                    + slot.views.get(index).offset()
+                    + " (batch ordinal " + Objects.requireNonNull(slot.batchView).batchOrdinal() + ")"));
             return;
         }
         slot.edits[index] = edit;

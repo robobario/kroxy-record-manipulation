@@ -78,10 +78,11 @@ class RecordFramesAsyncTest {
         assertAllValid(actual);
     }
 
-    @Test
-    void asyncFetchDropIsByteIdenticalToSyncPath() {
+    @ParameterizedTest
+    @MethodSource("compressions")
+    void asyncFetchDropIsByteIdenticalToSyncPath(Compression compression) {
         // Given
-        MemoryRecords input = MemoryRecords.withRecords(0L, Compression.NONE,
+        MemoryRecords input = MemoryRecords.withRecords(0L, compression,
                 new SimpleRecord(100L, "k0".getBytes(UTF_8), "v0".getBytes(UTF_8)),
                 new SimpleRecord(101L, "k1".getBytes(UTF_8), "v1".getBytes(UTF_8)),
                 new SimpleRecord(102L, "k2".getBytes(UTF_8), "v2".getBytes(UTF_8)));
@@ -268,6 +269,58 @@ class RecordFramesAsyncTest {
         assertThatThrownBy(() -> stage.toCompletableFuture().join()).hasRootCauseMessage("sync boom");
     }
 
+    @Test
+    void lateCompletionsAfterAFailureAreIgnored() {
+        // Given: one record fails while its neighbours are still pending
+        MemoryRecords input = singleRecordBatches(3);
+        ControllableTransform transform = new ControllableTransform();
+
+        // When: v1 fails; v0 and v2 complete afterwards (as slow lookups would)
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(input).applyAsync(transform, newBuffer(), options(4));
+        transform.fail("v1", new RuntimeException("boom"));
+        transform.complete("v0", RecordEdit.keep());
+        transform.complete("v2", RecordEdit.keep());
+
+        // Then: the late completions are no-ops; the failure stands
+        assertThat(stage.toCompletableFuture()).isCompletedExceptionally();
+        assertThatThrownBy(() -> stage.toCompletableFuture().join()).hasRootCauseMessage("boom");
+    }
+
+    @Test
+    void transformCompletingWithNullEditFailsClosed() {
+        // Given: a transform that completes its stage with no edit at all
+        MemoryRecords input = singleRecordBatches(2);
+        ControllableTransform transform = new ControllableTransform();
+
+        // When
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(input).applyAsync(transform, newBuffer(), options(4));
+        transform.complete("v0", null);
+
+        // Then: the stage fails closed with attribution, not an NPE from the encoder
+        assertThat(stage.toCompletableFuture()).isCompletedExceptionally();
+        assertThatThrownBy(() -> stage.toCompletableFuture().join())
+                .satisfies(e -> assertThat(deepestCause(e).getMessage())
+                        .contains("null edit")
+                        .contains("offset 0"));
+    }
+
+    @Test
+    void transformReturningNullStageFailsClosed() {
+        // Given: a transform that returns no stage at all (a plugin bug)
+        MemoryRecords input = singleRecordBatches(2);
+        RecordTransform broken = (batch, record) -> null;
+
+        // When
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(input).applyAsync(broken, newBuffer(), options(4));
+
+        // Then
+        assertThat(stage.toCompletableFuture()).isCompletedExceptionally();
+        assertThatThrownBy(() -> stage.toCompletableFuture().join())
+                .satisfies(e -> assertThat(deepestCause(e).getMessage())
+                        .contains("null stage")
+                        .contains("offset 0"));
+    }
+
     // --- harness ---
 
     /**
@@ -359,6 +412,15 @@ class RecordFramesAsyncTest {
         for (MutableRecordBatch batch : records.batches()) {
             assertThat(batch.isValid()).isTrue();
         }
+    }
+
+    /** The deepest non-null cause of the throwable — the engine wraps failures in a stage and may nest them. */
+    private static Throwable deepestCause(Throwable t) {
+        Throwable current = t;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        return current;
     }
 
     /** {@code n} single-record batches, base offsets {@code 0..n-1}, values {@code v0..v(n-1)}. */
