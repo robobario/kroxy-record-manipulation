@@ -71,6 +71,8 @@
         <kroxylicious.testing.version>0.16.0</kroxylicious.testing.version>
 
         <spotbugs-annotations.version>4.10.4</spotbugs-annotations.version>
+        <junit.version>5.14.4</junit.version>
+        <assertj-core.version>3.27.7</assertj-core.version>
         <maven.compiler.version>3.15.0</maven.compiler.version>
         <maven-enforcer-plugin.version>3.6.3</maven-enforcer-plugin.version>
         <maven.checkstyle.version>3.6.0</maven.checkstyle.version>
@@ -97,6 +99,25 @@
                 <version>${kroxylicious.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>${junit.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.assertj</groupId>
+                <artifactId>assertj-core</artifactId>
+                <version>${assertj-core.version}</version>
+                <scope>test</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-annotations</artifactId>
+                <version>${spotbugs-annotations.version}</version>
+                <scope>provided</scope>
             </dependency>
             <dependency>
                 <groupId>io.kroxylicious.testing</groupId>
@@ -234,9 +255,34 @@
                                     <exclude>.*</exclude>
                                     <exclude>LICENSE</exclude>
                                     <exclude>changelog/**</exclude>
+                                    <!-- Header definition files for this plugin; they are not themselves licensed sources -->
+                                    <exclude>etc/license-kroxylicious.txt</exclude>
                                     <!-- Vendored/forked sources retain their original headers; see etc/license-vendored note in CONTRIBUTING.md -->
                                     <exclude>**/etc/eclipse-formatter-config.xml</exclude>
+                                    <!-- Ported from Kroxylicious (manipulation-records); these keep the Kroxylicious Authors header and are checked against etc/license-kroxylicious.txt instead -->
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchView.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchViewImpl.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordView.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordViewImpl.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/FieldEdits.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</exclude>
                                 </excludes>
+                            </licenseSet>
+                            <licenseSet>
+                                <!--suppress MavenModelInspection -->
+                                <header>${maven.multiModuleProjectDirectory}/etc/license-kroxylicious.txt</header>
+                                <includes>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchView.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchViewImpl.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordView.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordViewImpl.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/FieldEdits.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</include>
+                                </includes>
                             </licenseSet>
                         </licenseSets>
                     </configuration>
