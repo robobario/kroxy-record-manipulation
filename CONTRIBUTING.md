@@ -36,6 +36,13 @@ mvn formatter:format impsort:sort
   `edu.umd.cs.findbugs.annotations.Nullable` — never jsr305. New packages and modules
   must include one from their first commit; new package-info files for new modules belong
   in the same change that adds their first source file.
+- **Javadoc is the API contract.** Public Javadoc documents only what a caller must know
+  to use the API correctly — including, where useful, what a caller must NOT assume.
+  Implementation detail and rationale live in regular comments or not at all; unspecified
+  behaviour is unspecified on purpose, so we can change it later. Keep it minimal: every
+  documented promise is one we are stuck with. package-info files carry a short package
+  Javadoc (optionally a minimal worked example), not a manual — prose guides live in the
+  release docs (P14).
 - **Commit messages.** Use conventional-commit-style prefixes where practical
   (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `build:`), matching Kroxylicious practice.
 - **Sign-off.** Every commit must carry a `Signed-off-by:` trailer (`git commit -s`),

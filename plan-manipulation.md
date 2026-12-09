@@ -128,6 +128,11 @@ Principles (carried from `../kroxy-dm/plan-spi-layers.md`):
 5. Fail-closed everywhere: any stage failure → whole partition transform fails →
    request/response fails → connection closed (or, for `onError != fail`, the explicit
    per-direction policy; §4.4). Nothing partial is emitted.
+6. Javadoc is the contract with API clients — it is never documentation of the
+   implementation. Document only what a caller must know to use an API correctly
+   (including, where useful, what they must NOT assume); everything else lives in
+   regular comments or nowhere. Fewer documented promises = more freedom to change
+   later. Unspecified behaviour is unspecified on purpose.
 
 ### 3.1 L0 engine essentials (port + fix)
 
@@ -462,7 +467,8 @@ Also fold in the legacy-format decision recorded in `notes.md` §1: the investig
 any edits computed for them — decide deliberately (fail closed with attribution when a
 legacy batch carries a non-keep edit, or passthrough with metric + WARN) rather than
 inherit the silent discard. *(Done: fail closed with attribution, per the notes.md §1
-recommendation.)*
+recommendation.)* The javadoc audit and the worked package-info example (§3 principle 6)
+are tracked in P14.
 
 **P3 — Edit algebra** (`manipulation-records`).
 `RecordEdit.andThen` (scalar last-writer-wins; header patch concat; later `REPLACE_ALL`
@@ -478,7 +484,12 @@ Depends on `manipulation-records` (for `BatchView`/`RecordView`/`RecordEdit`/`Re
 `StepOutcome`/`StepEdit`/`StepFailure`, `TransformException` (`permanent(...)` /
 `dependency(...)` factories; unchecked; attribution strings), `TransformInitializationContext`
 (`serviceClient`/`pluginInstance` — mirrors the kroxylicious interface plugins already
-know), package-info contract docs (threading, thread-safety, lifecycle). `ResolvedRecord`
+know), package-info contract docs (threading, thread-safety, lifecycle) that state the
+client contract only, per §3 principle 6: what a plugin author must know — plus explicit
+must-not-assume clauses (e.g. exception types and wrapping are unspecified, and callers
+must not rely on them); implementation detail stays in regular comments. package-info
+carries a minimal worked example of the intended usage so the contract is discoverable
+without prose. `ResolvedRecord`
 stays in `manipulation-records` (it is the return type of `RecordEdit.resolve()`);
 `manipulation-spi` imports it from there — no cycle. API-only: no
 behaviour. *Tests*: compile-level API tests (service loader wiring), javadoc lint;
@@ -488,7 +499,9 @@ behaviour. *Tests*: compile-level API tests (service loader wiring), javadoc lin
 `Payload` (bytes + optional tree, memoized `bytes()`, `as(codec)`), `PayloadCodec` +
 `CodecTag`, `PayloadContext` (lazy write), `PayloadTransform(Service)`, package-info
 with the zero-marshalling rule, the never-retain/never-share-trees rule, and the
-cross-format-unsupported rule. API-only. *Tests*: API compile tests; a `PayloadCodec`
+cross-format-unsupported rule. API-only. As with P4, the package-info docs state the
+client contract only (§3 principle 6) and carry a minimal worked example. *Tests*: API
+compile tests; a `PayloadCodec`
 conformance-test kit in the module's test-jar (golden cases every format plugin must
 pass: tag comparison, read/write round trip, tree-carry identity) — consumed by
 `manipulation-format-json` and future format modules.
@@ -545,7 +558,11 @@ manipulation on passthrough (never silent). *Tests*: full policy × direction ma
 KIP-467 response asserted field-by-field in a produce harness (batch ordinal correct
 for multi-batch partitions); dependency→`UNKNOWN_SERVER_ERROR`; absorber precedence
 (downstream sees failure; first absorber wins; non-absorbed → terminal policy); fetch
-partition rewrite leaves siblings intact; passthrough counted and logged.
+partition rewrite leaves siblings intact; passthrough counted and logged. The
+`StepFailure`/`TransformException` semantics documented in javadoc are the client
+contract (§3 principle 6): attribution guarantees (step index + plugin name travel on
+`StepFailure`), propagation/absorption precedence, and explicit must-not-assume clauses
+(exception types and wrapping unspecified); internals stay in comments.
 
 **P9 — Memory budget** (`manipulation-budget`, `manipulation-filter`, `manipulation-records`).
 `InflightBudget`: async byte-permit pool, CAS fast path, FIFO waiter queue, oversized-item
@@ -607,7 +624,14 @@ smoke task in CI running them.
 **P14 — Hardening, docs, release 0.1.0.**
 Operator reference (full config schema incl. `resourceControl` and the `onError` table;
 fail-closed semantics; budget sizing guidance), plugin-author guide (contract from P4/P5
-package-info made prose, with a worked L1 and L2 example), SPI compatibility policy
+package-info made prose, with a worked L1 and L2 example), javadoc audit of
+`manipulation-records` and the SPI modules against §3 principle 6 (client contract only;
+must-not-assume clauses where useful; no internal detail) — examples stay minimal and
+contract-relevant, not tutorials. Also here: make `AsyncTransformDriver` not assume
+`CompletionStage`s are `CompletableFuture`-backed (`marshal()` calls
+`toCompletableFuture()`, which may throw `UnsupportedOperationException` per the JDK
+contract — adopt stages gracefully instead; never document the limitation as contract).
+SPI compatibility policy
 (semver; `japicmp` in CI; SPIs frozen at 0.1.0 except additive), dependency-upgrade
 playbook for `kroxylicious.version`, changelog, release checklist; optional JMH
 benchmarks module (`manipulation-benchmarks`) scoped to splice vs re-encode.
