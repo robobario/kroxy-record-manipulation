@@ -7,9 +7,10 @@ flight — masking, header injection, recompression, and groundwork for record e
 and signing — as an ordered fold of single-purpose plugins.
 
 > **Status: early development.** This project is being built in phases; it is not ready
-> for production use yet. The design and phase plan live in `plan-manipulation.md`
-> (kept alongside the explorative work in the Kroxylicious fork this project was split
-> out from). Nothing here is stable; APIs will change.
+> for production use yet. The design and phase plan live in `plan-manipulation.md` in
+> this repository (moved here from the Kroxylicious fork in which the explorative work
+> happened; file references in it still point back to `../kroxy-dm`). Nothing here is
+> stable; APIs will change.
 
 ## Modules
 

@@ -1,0 +1,750 @@
+# Plan: the record-manipulation filter as a standalone project
+
+Status: single plan of record for building the record-manipulation filter. Synthesizes
+and supersedes `../kroxy-dm/plan-spi.md` (SPI v1 sketch),
+`../kroxy-dm/plan-spi-layers.md` (SPI v2, two-layer sketch — the design baseline used
+here) and `../kroxy-dm/plan-allocation.md` (memory-accounting design), together with
+the still-pertinent findings from the original architecture review. Sections 8 and 9 map
+the source material onto this plan. The explorative work this plan is based on lives in
+`../kroxy-dm` (branch `record-manipulation-plans`).
+
+The project implements a Kroxylicious **filter plugin** plus its **own SPIs** for
+record manipulation: per-record transforms, composable payload (field) transforms,
+and bounded resource usage. It requires **no changes to `kroxylicious-runtime` or
+`kroxylicious-api`** (see §2).
+
+---
+
+## 1. Goal and scope
+
+Deliver a production-usable Kroxylicious filter, `manipulation`, that rewrites Kafka
+records in flight — masking, header injection, recompression, record encryption
+groundwork, signing groundwork — as an ordered fold of single-purpose plugins, with:
+
+- a small, deliberately layered SPI for plugin authors (L1 record scope, L2 payload
+  scope; L0 engine is framework-internal but public Java API),
+- a config surface an operator can read in one sitting,
+- fail-closed correctness (nothing partial, ever) with an explicit, direction-validated
+  error policy,
+- a hard, observable bound on memory attributable to record processing, so
+  over-subscription throttles clients (paused socket reads) instead of OOM-ing the proxy,
+- a real integration-test suite against a real proxy and a real Kafka cluster,
+- a minimal set of genuinely useful plugins proving the SPI is fit for purpose:
+  L1 header injection, and L2 JSON (Jackson) field removal by JSONPath and, as a
+  stretch, RFC 6902 JSON Patch.
+
+Explicitly out of scope for now: record encryption/decryption or KMS integration
+(needs a KMS decision), schema-registry integration beyond the fingerprint SDK hooks,
+Avro/Protobuf format plugins (JSON proves the L2 layer; more formats follow the same
+shape), named pipeline templates (`Pipeline`), share-fetch beyond smoke tests, and any
+change to Kroxylicious itself.
+
+## 2. Out-of-tree feasibility (confirmed)
+
+**Claim verified: nothing in this plan requires modifications to `kroxylicious-runtime`
+or `kroxylicious-api`. The filter is a normal Kroxylicious plugin, loadable from an
+external jar on the proxy's classpath.**
+
+What the plugin relies on, and where it lives (all in published artifacts):
+
+- **Plugin discovery** — `ServiceBasedPluginFactoryRegistry` discovers `@Plugin`-annotated
+  implementations via `ServiceLoader` on the SPI interface; the jar carries
+  `META-INF/services/io.kroxylicious.proxy.filter.FilterFactory`. External jars on the
+  proxy classpath are picked up. Plugin names resolve from class simple/FQ names.
+- **`kroxylicious-api`** — `FilterFactory`, `ProduceRequestFilter`, `FetchResponseFilter`,
+  `ShareFetchResponseFilter`, `FilterContext`, `RequestFilterResult(Builder)` /
+  `ResponseFilterResult(Builder)` (including `shortCircuitResponse` for KIP-467-style
+  produce short-circuits — usage precedent: `kroxylicious-record-validation`),
+  `FilterDispatchExecutor` (the filter-dispatch thread abstraction),
+  `io.kroxylicious.proxy.filter.metadata.TopicNameMapping` (topic-id → name resolution
+  for KIP-951 produce / KIP-516 fetch), generated message classes
+  (`io.kroxylicious.kafka.common.message.*`), and the record model
+  (`io.kroxylicious.kafka.common.record.internal.*`).
+- **`kroxylicious-identity-api`** — `io.kroxylicious.identity.{Identity,Principal,Subject}`.
+- **`io.kroxylicious.testing:testing-junit5-extension`** (published separately by the
+  kroxylicious project, currently `0.16.0`) — spins up a real Kafka cluster and a real
+  Kroxylicious proxy in-process for integration tests, with our plugins on the test
+  classpath (this is how kroxylicious's own filter ITs run).
+- **`kroxylicious-filter-test-support`** — `MockFilterContext` etc. for unit tests; if
+  its published artifact isn't reusable as-is, a minimal equivalent is vendored into the
+  test sources (Apache-2.0), not copied into the shipped jars.
+- **Flow control** — the memory-budget design (P9, Layer A) relies on the runtime's
+  existing `FilterHandler.handleDeferredStage` behaviour: when a filter's returned
+  future is not done, `autoRead(false)` pauses the inbound channel until completion,
+  with a fixed ~20s timeout (expiry → connection closed). This is runtime *behaviour*,
+  not a public API, and every async kroxylicious filter (record-encryption included)
+  already depends on it. No new machinery is needed in the proxy.
+
+Caveats a separate project must accept (all manageable, none blocking):
+
+1. **Internal APIs are consumed.** `io.kroxylicious.kafka.common.record.internal.*`,
+   `...common.utils.ByteBufferOutputStream`, and the generated message classes are
+   public but explicitly *internal* packages with no stability promise. The engine
+   (`manipulation-records`) is built directly on them, so the build pins a
+   `kroxylicious.version` (e.g. `0.25.x`) and CI builds against the exact version the
+   deployment uses. This is the one coupling that can break on upgrade — budget for it.
+2. **The dispatch-thread model is contractual only by documentation.** The filter and
+   plugins must never block the filter-dispatch thread; all acquisition is async. This
+   is a documented convention (see `FilterDispatchExecutor`), enforced here by review,
+   not by the runtime.
+3. **Empty/abandoned upstream branches are not inherited.** The investigation code in
+   the investigation code in `../kroxy-dm` is deleted or ignored; the engine is *ported* into this
+   project (Apache-2.0, Kroxylicious Authors copyright retained, attribution in
+   headers), with the fixes described in §5 P2/P3 applied during the port.
+
+Artifact/group naming is a placeholder: `io.recordmanipulation` (group), module names
+as below. Renaming later is mechanical.
+
+## 3. Design summary (what the SPIs look like)
+
+Two layers with deliberately asymmetric SPIs, plus an internal L0 engine. Everything is
+the edit model — **views in, edits out** — so byte-splicing of unedited records, the
+pristine whole-batch copy, and header-only rewrites all fall out for free.
+
+```
+L0  manipulation-records    views & edits, encoder, async bounded-window driver.
+                            Framework-owned. Ported engine + fixes.
+
+L1  manipulation-spi        Record scope, whole-record power, async: RecordTransformService
+                            + RecordTransform returning the StepOutcome union
+                            (StepEdit | StepFailure). Signing, header injection, framing,
+                            record encryption, per-record authz, fetch-side drop.
+
+L2  manipulation-payload-spi  One field in, one out, bytes as the seam currency:
+                            PayloadTransform(Service), immutable self-describing Payload,
+                            PayloadCodec (+ zero-marshalling rule). Masking, field
+                            encryption, redaction, format conversion.
+```
+
+Principles (carried from `../kroxy-dm/plan-spi-layers.md`):
+
+1. The engine's edit model is the shared vocabulary; nothing mutates a shared record
+   in place; composition is a fold, not a type-level pipe (`RecordEdit.andThen`).
+2. Expensive setup happens once at `configure()` on the startup thread; fail fast there.
+3. SPIs are published reluctantly, frozen promptly, versioned semver from 0.1.0.
+4. Every flexibility knob is paid for either inside a plugin (private grammar) or in a
+   single named framework device (`ApplyTo`, the only cross-layer device). The framework
+   grammar itself stays O(1) — no programming language in YAML.
+5. Fail-closed everywhere: any stage failure → whole partition transform fails →
+   request/response fails → connection closed (or, for `onError != fail`, the explicit
+   per-direction policy; §4.4). Nothing partial is emitted.
+
+### 3.1 L0 engine essentials (port + fix)
+
+Views (`BatchView`, `RecordView`), edit types (`RecordEdit`, `BatchEdit`,
+`FieldEdits`, `HeaderEdits`), encoder (`RecordFrames`/`BatchEncoder`), and the async
+`AsyncTransformDriver` with `TransformOptions` (window size W, assembly executor).
+
+Changes relative to the investigation code, applied during the port (phase P2/P3):
+
+- **Delete** the synchronous `RecordTransform` interface and `apply*` terminals.
+  Synchronous = `completedFuture`; the driver already streams completed stages inline.
+- **Issue-gate fix**: `step()` gates opening a new batch on `issued - emitted >= window`
+  but issues records of an *open* batch unconditionally; gate per-record issuing too.
+  After this, W is a real bound on in-flight transforms rather than "W + whole batch".
+- **`TransformOptions` javadoc** corrected to state the honest bound (W + decoded batch).
+- **`RecordFrames.of`** type check with a clear message (no silent `ClassCastException`).
+- **Batch ordinal**: `BatchView` exposes the batch's ordinal within the partition's
+  batch iteration (0-based, in wire order). Needed for KIP-467 `recordErrors` (P8) and
+  free to carry from the start.
+- **Decode-time caps** are added in P9, not in the port itself.
+- The encoder's double decompression (`BatchEncoder.decompressedBlock` `readAllBytes`
+  on top of the iterator's already-materialized records) is documented, accounted for by
+  the decode-time cap, and left functionally unchanged this iteration (P9 notes it; an
+  optimization to thread the already-decoded block through is listed as a follow-up, not
+  part of the port).
+
+### 3.2 L1 — record scope SPI (`manipulation-spi`)
+
+```java
+public interface RecordTransformService<C> {
+    /** Configure at startup. Throw PluginConfigurationException to fail startup. */
+    RecordTransform configure(C config, TransformInitializationContext context);
+    default void close(RecordTransform created) {}
+}
+
+@FunctionalInterface
+public interface RecordTransform {
+    CompletionStage<StepOutcome> transform(StageInput input);
+}
+
+public interface StageInput {
+    BatchView batch();             // e.g. "am I in a transactional batch?"; batch ordinal
+    RecordView original();         // bytes as read from the wire, untouched
+    StepOutcome pending();         // fold result so far (keep()-equivalent = StepEdit(keep()))
+    ResolvedRecord resolved();     // original + pending applied; encoder-identical resolution
+}
+
+public record ResolvedRecord(@Nullable ByteBuffer key, @Nullable ByteBuffer value,
+                             Header[] headers, long timestamp) {}
+// (illustrative; lives in manipulation-records as RecordEdit.resolve()'s return type)
+
+public sealed interface StepOutcome permits StepEdit, StepFailure {}
+public record StepEdit(RecordEdit edit) implements StepOutcome {}
+public record StepFailure(TransformException cause, int stepIndex, String pluginName)
+        implements StepOutcome {}
+```
+
+Semantics (contract, enforced at the fold boundary and in review):
+
+- **Ordering**: config order is significant. `StepEdit` folds via
+  `edit.andThen(newEdit)` — scalar last-writer-wins (key, value, timestamp); header
+  patches concatenate in call order; a later `REPLACE_ALL` supersedes earlier header
+  state.
+- **Every stage always executes**, even after an earlier `StepFailure`; default stages
+  propagate an incoming `StepFailure` untouched. This makes decorators uniform: any
+  stage may absorb. First absorber wins; if none absorbs, the terminal `onError` policy
+  applies (§4.4). Absorb precedence: any-position decorators see upstream failures.
+- **Drop rule**: the engine cannot see direction, so `StepOutcome` may carry
+  `RecordEdit.drop()` only in fetch-direction folds; the filter constructs folds per
+  direction and rejects drop-emitting stages on `INTO_CLUSTER` (fail-closed, one check
+  in the fold loop).
+- **Threading**: `configure` on the startup thread; `transform` invoked on the assembly
+  executor; the returned stage may complete on any thread (the driver marshals
+  completions onto the assembly executor); `StageInput` is per-record, single-threaded
+  within the fold.
+- **Window accounting**: per record across the whole fold, not per stage — a five-stage
+  pipeline occupies one in-flight slot.
+- **Errors**: a stage throwing, or completing exceptionally, or propagating
+  `StepFailure` fails the partition atomically (subject to `onError`); attribution
+  (step index + plugin name) travels on `StepFailure`.
+
+### 3.3 L2 — payload scope SPI (`manipulation-payload-spi`)
+
+```java
+public interface PayloadTransform {
+    /** Bytes in / bytes out. Never sees null (the bridge skips absent fields). */
+    CompletionStage<Payload> apply(Payload field, PayloadContext context);
+}
+public interface PayloadTransformService<C> {
+    PayloadTransform configure(C config, TransformInitializationContext context);
+    default void close(PayloadTransform t) {}
+}
+
+public final class Payload {
+    public static Payload ofBytes(ByteBuffer bytes);
+    public ByteBuffer bytes();              // forces encode; memoized
+    <T> T as(PayloadCodec<T> codec);        // zero-marshal iff tag-compatible
+}
+
+public interface PayloadCodec<T> {
+    CodecTag tag();
+    T read(ByteBuffer bytes);
+    ByteBuffer write(T tree);
+    default Class<T> treeType() { ... }
+}
+public record CodecTag(String codecId, @Nullable Object schemaKey) {}
+// schemaKey: registry contentId (long) when the payload carries one, else an
+// SDK-canonical fingerprint (Avro: structural schema hash; Protobuf: hash of
+// FileDescriptorProto bytes; JSON: null — schemaless). All computed once at configure().
+
+public interface PayloadContext {
+    <T> T read(Payload p, PayloadCodec<T> codec);
+    <T> Payload write(PayloadCodec<T> codec, T tree);   // lazy — never encodes eagerly
+}
+```
+
+The zero-marshalling rule:
+
+```
+read(p, codec):
+    if p carries a tree whose tag.codecId == codec.tag.codecId
+            && Objects.equals(tag.schemaKey)
+            && codec.treeType().isInstance(tree):
+        return tree                            // zero marshalling
+    return codec.read(p.bytes())               // encode (if p was a tree) + one parse
+```
+
+- `write` never encodes eagerly; the last stage materializes once (the bridge calls
+  memoized `bytes()`). Identity-equal input/output short-circuits to `keep()`,
+  preserving the pristine splice path.
+- Reader ≠ writer schema ⇒ tags differ ⇒ one honest re-encode. Fallback is always
+  correctness-preserving; slow paths are only ever *slower*, never wrong.
+- Wire bytes are read-only slices into the record block (zero-copy). Trees are shared,
+  mutable, and must **never be retained past the stage call** or handed to another
+  thread. No buffer pooling in v1.
+- Byte-oriented stages (compress, HMAC, base64) call `p.bytes()` and return
+  `Payload.ofBytes(...)` — worst case one encode, usually best-case.
+- Cross-format translation at the seam is unsupported; it fails loudly inside `read`
+  with a legible message, or belongs in a mapping plugin.
+- **Deliberately not in the L2 SPI**: tree-typed pipelines composed by the framework
+  (`ReadJson → Op…Op → WriteJson`), `BatchView`/record access, schema-resolution policy
+  (plugins resolve eagerly at `configure()` or via an injected shared cache).
+
+The **bridge** — `ApplyTo`, the only cross-layer device and an L1 plugin shipped by the
+framework (`manipulation-filter`):
+
+```yaml
+steps:
+  - plugin: ApplyTo
+    config:
+      to: value                 # key | value | header(x-trace-id) — closed enum; header = exact name
+      absent: skip              # skip | fail | clear   (default: skip)
+      via:                      # L2 plugin, resolved + instanceof-checked at startup
+        plugin: JsonRemoveFields
+        config: { remove: ["$.card.cvv"] }
+```
+
+Nesting is one level deep. L2 plugins are never addressed directly from `steps:`.
+Payload-internal op lists are plugin config, invisible to the framework. L2 gets no
+record context (no topic/direction/subject); context-dependent work lives in the L1
+wrapper around the call. The bridge handles null/absent itself; L2 never sees null.
+
+**Codec-uniformity lint**: bridge computes the `via:` chain at startup; plugins may
+optionally expose `PayloadCodec<?> codec()`; startup warns on family mismatch and the
+runtime increments `payload.transcodes{from,to}` so the slow path is observable.
+Lint only — correctness never depends on it.
+
+### 3.4 Config shape (what the filter config becomes)
+
+```yaml
+config:
+  onError: { policy: fail }          # filter default; overridable per manipulation
+  services:                          # unchanged pattern: name → ServiceFactory
+    - { name: registry, type: SchemaRegistryService, config: { url: ..., fingerprintCacheSlots: 256 } }
+    - { name: kms,      type: VaultKmsService,       config: { ... } }
+  manipulations:
+    - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
+      then:
+        compressionType: ZSTD        # batch axis — wired or rejected at startup, never silently dropped
+        shiftTimestampBy: PT5M
+        steps:                       # record axis — ordered fold
+          - plugin: InjectHeader
+            config: { key: x-trace-id, value: "00-abc-01" }
+          - plugin: ApplyTo
+            config:
+              to: value
+              via: { plugin: JsonRemoveFields, config: { remove: ["$.card.cvv"] } }
+        onError: { policy: respond }  # optional; overrides filter default
+```
+
+Choice-of-representation rules: `onError` is always a map (`policy` is the only
+discriminant; `{INVALID_RECORD, POLICY_VIOLATION}` for permanent,
+`UNKNOWN_SERVER_ERROR` fixed for dependency failures); `drop` on produce is
+startup-rejected; the direction × policy matrix is validated in `initialize`, beside the
+existing fail-fast checks. `SchemaRef` may exist (later) as *plugin* config for
+schema-selection plugins — it is not in the filter config. The `transformations`/
+`NamedTransformation` stubs and the commented-out code from the investigation are
+**deleted**, not revived. Empty `steps` + no batch edit ⇒ verbatim passthrough (the
+encoder does the whole-batch byte copy — zero decode cost for unmatched pipelines;
+matters on fetch-heavy deployments).
+
+### 3.5 RecordEdit algebra (L0 additions, phase P3)
+
+```java
+/** Composition of edits over the original record. Scalar last-writer-wins; header
+ *  patches concatenate; a later REPLACE_ALL supersedes all earlier header state. */
+RecordEdit andThen(RecordEdit after);
+
+/** Resolve this edit's effect over the original — same resolution the encoder uses. */
+ResolvedRecord resolve(RecordView original);
+```
+
+`ResolvedRecord` is what a signing stage sees after a masking stage: the masked value
+bytes, already in hand — no re-serialization, no re-read of the source block. The fold
+threads it (`StageInput.resolved()`). Parity between `resolve()` and the encoder is
+asserted by test (the strongest invariant in the engine: *what a plugin observes is
+byte-identical to what the proxy writes*).
+
+## 4. Semantics pinned down
+
+1. **Stage output** is `StepOutcome` only; `keep()` is the only identity; a null buffer
+   means "clear the field" (spelled `clearKey()/clearValue()` in the edit builder),
+   never "keep"; drop is fetch-only and enforced at the fold boundary.
+2. **Ordering**: config order significant and documented; header `REPLACE_ALL`
+   supersedes; scalars last-writer-wins; fold cost O(stages × record).
+3. **Threading**: as in §3.2. Plugins never block the dispatch thread; plugins must be
+   thread-safe (shared instances, multiple event loops); the engine marshals completions
+   onto the assembly executor.
+4. **Errors** (`onError` terminal policy, always a map; direction-validated at startup):
+
+   | policy | produce (IN) | fetch / share-fetch (OUT) |
+   |---|---|---|
+   | `fail` (default) | connection dropped; nothing forwarded | connection dropped; nothing partial |
+   | `drop` | ✗ startup reject | record-granular excision (engine supports `drop()`) |
+   | `respond` | **KIP-467** (below) | failed partition rewritten `records=null` + `errorCode` |
+   | `passthrough` | raw record; WARN + metric; explicit, never default | same |
+
+   - Produce-side `respond` = KIP-467 / RecordValidationFilter shape: the request is not
+     forwarded; all partitions get `INVALID_RECORD`; each guilty partition additionally
+     carries `recordErrors: [{batchIndex, batchIndexErrorMessage}]` naming the offending
+     **record batch ordinal** (available from P2's `BatchView`) plus a partition
+     `errorMessage`. Dependency failures instead use `UNKNOWN_SERVER_ERROR` with **no**
+     `recordErrors` (retriable, broker never saw the request). `recordErrors` requires
+     produce v8+; absent silently on earlier versions.
+   - Fetch-side `respond`: failed partitions rewritten in place (`records=null`,
+     `errorCode` per failure category); sibling partitions deliver normally.
+   - Validation is layered: self-contained rules in the `ErrorPolicy` compact
+     constructor (whitelist, coherence); direction-dependent rules in
+     `RecordManipulation.initialize` (drop × INTO_CLUSTER ⇒ reject, etc.).
+5. **Resources**: one window slot per record across the fold (all stages), W is a hard
+   cap after the issue-gate fix; decode-time caps reject bombs; the global byte budget
+   (P9) layers on top — plugins never see any of it.
+6. **Facts the config validator enforces at startup** (fail-fast): drop×produce
+   rejection; `onError` direction matrix; every referenced plugin exists and
+   instanceof-checks for its layer (`ApplyTo.via` ⇒ `PayloadTransformService`);
+   `header(name)` targets exact-match only; batch edits (compression/timestamp-shift)
+   wire or are rejected — never silently ignored; no configuration is accepted and then
+   dropped on the floor, ever.
+
+## 5. Module map and build order
+
+Group placeholder `io.recordmanipulation`; Java 17+; Maven; Apache-2.0 headers;
+checkstyle + spotbugs aligned with kroxylicious conventions; CI (GitHub Actions)
+building and testing on every push. `kroxylicious.version` is a single property pinning
+all kroxylicious artifacts.
+
+```
+manipulation/                      parent pom (dependencyManagement, build, CI)
+├── manipulation-records/          L0 engine: views, edits, encoder, driver, options
+├── manipulation-spi/              L1 record-scope SPI + TransformException + StepOutcome
+├── manipulation-payload-spi/      L2 payload-scope SPI: Payload, PayloadCodec, CodecTag
+├── manipulation-sdk/              SDK helpers (Framing, SchemaFingerprints) [phase P11+]
+├── manipulation-budget/           InflightBudget: async byte-permit pool [P9]
+├── manipulation-filter/           the Kroxylicious filter plugin (FilterFactory):
+│                                  config, compiled manipulations, fold, ApplyTo bridge,
+│                                  batch axis, onError plumbing, KIP-467 respond, metrics
+├── manipulation-plugins/          small genuinely-useful L1 plugins:
+│                                  InjectHeader, OnError (absorber decorator)
+├── manipulation-format-json/      L2 JSON codec (Jackson 2) + JsonRemoveFields (JSONPath)
+│                                  [+ JsonApplyPatch (RFC 6902) — optional P12]
+├── manipulation-test-plugins/     scripted/recording plugins for unit & integration tests
+└── manipulation-it/               integration tests: real proxy + real Kafka cluster
+```
+
+Dependency direction (A ← B means B depends on A): `manipulation-payload-spi` is
+self-contained (published seam; no kroxylicious coupling, no `manipulation-records`);
+`manipulation-records` depends only on the pinned kroxylicious artifacts;
+`manipulation-spi` depends on `manipulation-records`; `manipulation-filter` depends on
+`records` + `spi` + `payload-spi` + `budget`; `manipulation-format-json` on
+`payload-spi` only; `manipulation-plugins` on `spi`; `manipulation-test-plugins` on
+`spi` (+ `payload-spi` for a test codec); `manipulation-it` depends on all. No module
+depends on anything kroxylicious beyond the pinned artifacts.
+
+### Phases
+
+Sizing: each phase targets roughly ≤ 800–1000 lines of production code plus tests, and
+is independently reviewable and releasable-ish. Test expectations are part of the phase
+definition; no phase merges red.
+
+**P0 — Project skeleton.**
+Parent pom (module list, `kroxylicious.version`, dependencyManagement, release plugin,
+checkstyle/spotbugs/enforcer), license headers, `.gitignore`, CI workflow, README stub,
+`CONTRIBUTING` note. No production code. *Tests*: none beyond the build itself.
+Review: pom correctness only.
+
+**P1 — L0 engine, part 1: read model & edits** (`manipulation-records`). *Landed* —
+commit `5ebdd98`. Port `BatchView`/`BatchViewImpl`, `RecordView`/`RecordViewImpl`, `FieldEdits`,
+`HeaderEdits` (with the ordered-op/duplicate-key semantics and all its unit tests),
+`RecordEdit`, `BatchEdit`. javadoc honest about bounds; control-batch handling left for
+P2. *Tests*: **no standalone `HeaderEdits`/edit-type test classes existed in the
+investigation** (their semantics were exercised only through the encoder), so direct
+unit tests were written against the edit model — `HeaderEdits.apply()` semantics incl.
+ordered ops over duplicate keys and `WhenAbsent` fallbacks, `RecordEdit`/`FieldEdits`
+resolution, `BatchEdit` modes and mutual exclusion, view framing metadata. The
+encode/splice scaffolding tests for the non-compressed case were **deferred to P2**
+(they require the encoder).
+
+**P2 — L0 engine, part 2: frames, encoder, driver** (`manipulation-records`).
+Port `RecordFrames`, `BatchEncoder` (pristine fast path, splice, header-only timestamp
+shift, empty-batch retention, control batches verbatim, delete-horizon × timestamp
+rejection), `AsyncTransformDriver`, `TransformOptions`, `RecordFrames.of` null/type
+check, and the **issue-gate fix**; add **`BatchView.batchOrdinal()`** (0-based data-batch
+index in partition iteration order). *Tests*: port `RecordFramesTest` and
+`RecordFramesAsyncTest` in full (byte-identical passthrough, splice correctness,
+control-batch verbatim, drop-on-fetch, async order despite scrambled completion,
+window bound incl. one oversized batch, batch ordinal assignment); add the
+**encode/splice scaffolding tests borrowed from `RecordFramesTest` for the non-compressed
+case, deferred from P1**; property-style test
+that `resolve()` output (P3) matches encoder output once P3 lands — held for P3.
+Also fold in the legacy-format decision recorded in `notes.md` §1: the investigation's
+`BatchEncoder.encode` copies `magic < V2` batches verbatim, which would silently discard
+any edits computed for them — decide deliberately (fail closed with attribution when a
+legacy batch carries a non-keep edit, or passthrough with metric + WARN) rather than
+inherit the silent discard.
+
+**P3 — Edit algebra** (`manipulation-records`).
+`RecordEdit.andThen` (scalar last-writer-wins; header patch concat; later `REPLACE_ALL`
+supersedes) and `RecordEdit.resolve(RecordView)` → `ResolvedRecord`; internal sharing
+with `FieldEdits.resolve*` preferred over duplication. *Tests*: matrix tests for
+`andThen` (empty/identity/supersede/concat/clear semantics); **parity tests: for every
+compression × edit kind, `new BatchEncoder` writes exactly `resolve()` output** (the
+load-bearing invariant); timestamp SET/SHIFT interplay.
+
+**P4 — L1 SPI module** (`manipulation-spi`).
+Depends on `manipulation-records` (for `BatchView`/`RecordView`/`RecordEdit`/`ResolvedRecord`).
+`RecordTransformService`, `RecordTransform`, `StageInput`,
+`StepOutcome`/`StepEdit`/`StepFailure`, `TransformException` (`permanent(...)` /
+`dependency(...)` factories; unchecked; attribution strings), `TransformInitializationContext`
+(`serviceClient`/`pluginInstance` — mirrors the kroxylicious interface plugins already
+know), package-info contract docs (threading, thread-safety, lifecycle). `ResolvedRecord`
+stays in `manipulation-records` (it is the return type of `RecordEdit.resolve()`);
+`manipulation-spi` imports it from there — no cycle. API-only: no
+behaviour. *Tests*: compile-level API tests (service loader wiring), javadoc lint;
+`japicmp` baseline established from day one so accidental API breaks fail the build.
+
+**P5 — L2 SPI module** (`manipulation-payload-spi`).
+`Payload` (bytes + optional tree, memoized `bytes()`, `as(codec)`), `PayloadCodec` +
+`CodecTag`, `PayloadContext` (lazy write), `PayloadTransform(Service)`, package-info
+with the zero-marshalling rule, the never-retain/never-share-trees rule, and the
+cross-format-unsupported rule. API-only. *Tests*: API compile tests; a `PayloadCodec`
+conformance-test kit in the module's test-jar (golden cases every format plugin must
+pass: tag comparison, read/write round trip, tree-carry identity) — consumed by
+`manipulation-format-json` and future format modules.
+
+**P6 — Filter skeleton, selection and passthrough** (`manipulation-filter`).
+Config records (`RecordManipulationConfig` with `onError` default + `manipulations` +
+`services`; `When` with `Direction`/`TopicName`/`SubjectMatch`; `Then` with batch axis
+(`compressionType`, `shiftTimestampBy`) and `steps:` list (empty allowed); `StepConfig`
+(plugin + config)); `RecordManipulation` FilterFactory (plugin registration, fail-fast
+validation: direction matrix skeleton, drop×produce rejection deferred to fold but
+validated here where statically known); `RecordManipulationFilter` implementing
+`ProduceRequestFilter`/`FetchResponseFilter`/`ShareFetchResponseFilter`; compiled
+manipulation matchers (topic/subject/direction); **robustness carried from review**:
+null-records fetch partitions short-circuit to passthrough (never NPE); KIP-951/KIP-516
+name-resolution failures → match treated as false + metric + WARN (never NPE,
+consistent across the three paths — fix the investigation's ShareFetch-only handling);
+`topicMatcher` null-safe; batch axis **wired** via
+`applyAsync(batchTransform, transform, out, options)`; empty steps + no batch edit ⇒
+pristine copy; control batches untouched; `RecordManipulationFilter` constructs the
+engine with an explicit `windowSize` from config (default 50), not a hardcoded value.
+Metrics scaffolding (`manipulation.records`, `manipulation.errors` — see P8).
+*Tests* (with vendored `MockFilterContext` + `manipulation-test-plugins` basics):
+config bind, direction/topic/subject/predicate matching, passthrough byte-equality,
+null-records fetch partition passthrough, name-mapping failure passthrough, unsupported
+config rejected at startup, produce/fetch/share-fetch paths.
+
+**P7 — The fold: pipelines of stages** (`manipulation-filter`, `manipulation-spi`, `test-plugins`).
+`StageInputImpl` (resolved() rebuilt on edit change), fold construction (per-record,
+config order, `StepFailure` propagation, drop-on-produce rejected at the fold boundary),
+single window slot per record across stages, attribution (step index + plugin name), the
+`ApplyTo` bridge L1 plugin (`to: key|value|header(name)`, `absent: skip|fail|clear`,
+`via:` instanceof-checked at startup, header exact-name only), `RecordEdit.value(...)`
+sugar validated, `manipulation-test-plugins` arrives here (RecordingPlugin,
+ScriptedFailurePlugin, LatencyPlugin). Failure ⇒ whole-partition fail-closed for now
+(connection closed, attribution logged + metric); `onError` policies land in P8.
+*Tests*: fold ordering, last-writer-wins, header concat, `REPLACE_ALL` supersede,
+`StepFailure` attribution (index + name), one window slot across a 6-stage fold
+(instrumented plugin asserting max concurrent stages per record == 1), `ApplyTo`
+behaviours (absent→skip/fail/clear, header exact name, one-level nesting enforced,
+wrong-layer `via` plugin rejected at startup), drop-on-produce mid-fold rejection,
+batch axis + record pipeline compose (recompress + mask in one pass).
+
+**P8 — Error model end-to-end** (`manipulation-filter`, `manipulation-plugins`).
+`onError` policies (`fail` default; `drop` fetch-only; `respond`; `passthrough`),
+always-map YAML, direction validation at startup; `StepFailure` → policy application;
+**KIP-467 produce `respond`**: request not forwarded, all partitions `INVALID_RECORD`,
+guilty partitions carry `recordErrors` (batch ordinal + message) — mirror
+`kroxylicious-record-validation`'s approach via `shortCircuitResponse`; dependency
+failures → `UNKNOWN_SERVER_ERROR`, no `recordErrors`; fetch/share-fetch `respond`:
+failed partitions rewritten `records=null` + `errorCode`, siblings deliver; **`OnError`
+L1 decorator plugin** (`on: permanent|any`, `substitute: {clearValue: true}` etc.) in
+`manipulation-plugins`; `manipulation.errors{policy,category}` metric; WARN log per
+manipulation on passthrough (never silent). *Tests*: full policy × direction matrix;
+KIP-467 response asserted field-by-field in a produce harness (batch ordinal correct
+for multi-batch partitions); dependency→`UNKNOWN_SERVER_ERROR`; absorber precedence
+(downstream sees failure; first absorber wins; non-absorbed → terminal policy); fetch
+partition rewrite leaves siblings intact; passthrough counted and logged.
+
+**P9 — Memory budget** (`manipulation-budget`, `manipulation-filter`, `manipulation-records`).
+`InflightBudget`: async byte-permit pool, CAS fast path, FIFO waiter queue, oversized-item
+rule (admit an item only when the pool is genuinely idle), grants complete wherever
+release happens (callers marshal onto the assembly executor), idempotent release;
+no true-up in v1 (generous multiplier, Layer B as the backstop). **Layer A**: filter
+acquires `compressed × decompressionMultiplier` (+ output growth factor) per message
+before work begins, releases in `whenComplete` around the whole operation (including
+forwarding) — enforcing via the existing `handleDeferredStage` autoRead pause = client
+throttle. **Layer B**: counting cap at decode time (`CountingLimitInputStream`-style on
+`recordInputStream`, plus `maxRecordsPerBatch`); exceeding ⇒ transform fails fast.
+**Layer C**: the P2 issue-gate fix (already landed) + optionally engine-level acquisition
+in `openNext` via `TransformOptions.budget` — marked stretch goal, may defer.
+Config block `resourceControl: { inflightBudgetBytes, perConnectionBudgetBytes (optional),
+decompressedBatchLimitBytes, maxRecordsPerBatch, decompressionMultiplier,
+expansionMultiplier }`, one process-wide instance (filter factory creates it or looks up
+a well-known shared service), metrics (permits held, acquire waiters, wait time,
+releases). *Tests*: budget pool unit tests (contention, FIFO order, oversized item,
+double-release, no starvation); decode-bomb test (hand-built snappy/zstd payload just
+under/over the cap); fault-injection test with a 1-record budget and a slow plugin
+asserting work serializes, nothing is dropped, budget is released on failure, and the
+20s defer backstop still applies; allocation smoke (no unbounded retention across
+100 sequential manipulations — measured).
+
+**P10 — Useful plugin: header injection** (`manipulation-plugins`).
+`InjectHeader` (L1): `key`, `value` (static string, or `${epochMilli}`-style single
+placeholder if wanted — keep minimal: static value only in v1), `whenAbsent`/`replace`
+option via `HeaderEdits`. Demonstrates L1 + header fold interacting with record-axis
+stages. *Tests*: inject/replace/first/last semantics, composition with a value-step in
+one fold, ITs cover client-visible effect in P13.
+
+**P11 — Useful plugins: JSON format** (`manipulation-format-json`).
+Jackson-2-backed `PayloadCodec<JsonNode>` (+ `CodecTag("json", null)` — schemaless)
+passed through the L2 SPI; **`JsonRemoveFields`**: `remove: ["<json-path>", ...]`
+(JSONPath, compiled once at configure), removes matching object members, no-op on miss,
+clear error on non-JSON payload ("payload is not JSON"); tree-carry identity path
+(no re-encode when nothing changed) — asserted via `PayloadCodec` conformance kit +
+zero-marshal counter. *Tests*: nested removal, array member removal, missing path,
+type-mismatched path, invalid JSON error message, identity no-op keeps bytes (splice
+preserved), conformance kit passes, big-doc sanity.
+
+**P12 — (optional) `JsonApplyPatch`** (`manipulation-format-json`).
+RFC 6902 JSON Patch via `jackson-jsonpatch`; same plugin shape as JsonRemoveFields;
+skip if P11 already proves the point or review load is high.
+
+**P13 — Integration tests** (`manipulation-it`).
+`io.kroxylicious.testing:testing-junit5-extension`: in-process real Kafka (KRaft) +
+real proxy with our plugin jars; JUnit 5. Scenarios (each a class):
+`InjectHeaderIT` (produce→consume header seen by consumer; produce-path fold with a
+value step composes), `JsonMaskIT` (produce CREDIT_CARD value masked to zeroes,
+verified by consuming), `FailClosedIT` (stage fails → connection closed / or KIP-467
+`respond` surface seen client-side with correct `recordErrors`), `FetchSideIT`
+(fetch-direction `drop`/`passthrough`), `RecompressionIT` (snappy in → zstd out, broker
+accepts, consumer decodes), `BudgetThrottleIT` (tiny `inflightBudgetBytes` + slow scripted
+plugin ⇒ produce latency inflated, none failed, proxy alive), `OrderingIT` (multiple
+partitions, no interleaving corruption). *Tests*: the ITs themselves; a tiny `exec`
+smoke task in CI running them.
+
+**P14 — Hardening, docs, release 0.1.0.**
+Operator reference (full config schema incl. `resourceControl` and the `onError` table;
+fail-closed semantics; budget sizing guidance), plugin-author guide (contract from P4/P5
+package-info made prose, with a worked L1 and L2 example), SPI compatibility policy
+(semver; `japicmp` in CI; SPIs frozen at 0.1.0 except additive), dependency-upgrade
+playbook for `kroxylicious.version`, changelog, release checklist; optional JMH
+benchmarks module (`manipulation-benchmarks`) scoped to splice vs re-encode.
+
+### Phase dependency graph
+
+```
+P0 → P1 → P2 → P3 ─┬→ P4 ─→ P6 → P7 → P8 → P9 ─┬→ P13 → P14
+                   └→ P5 ─────────────┘        ├→ P10 ─┘
+                                               ├→ P11 ─┘
+                                               └→ P12 (optional)
+```
+
+P1–P3 are the port (mechanical but review-heavy: byte-exactness). P6–P8 are where the
+design risk concentrates (fold semantics, KIP-467). P9 is self-contained. P10–P12 are
+small. P13 validates everything against reality.
+
+## 6. Testing strategy (cross-cutting)
+
+- **Byte-exactness** (P1–P3): pristine copy reproduces input bytes; splice of unedited
+  records; header-only timestamp rewrite; control batches verbatim; empty-batch
+  retention; all four compression codecs × {keep, value-edit, drop, batch-edit}.
+- **Parity invariant** (P3): `RecordEdit.resolve()` ≡ encoder output, per codec × edit.
+- **Fault injection** (P8/P9): scripted failure/latency plugins; no wall-clock sleeps —
+  latches and bounded `await`; budget behavior asserted, never timed loosely.
+- **Contract tests**: `manipulation-test-plugins` (RecordingPlugin capturing every
+  `StageInput`, ScriptedFailurePlugin, LatencyPlugin) shared by unit tests and ITs.
+- **API stability**: `japicmp` on `manipulation-spi` / `manipulation-payload-spi` /
+  `manipulation-records` from 0.1.0; additive-only between minors.
+- **Coverage**: engine ≥ 90% line/branch (it's the correctness core); SPI modules
+  compile+lint only; filter ≥ 85%; `manipulation-it` covers the main flows end-to-end,
+  not permutations.
+- **ITs against real broker+proxy** from P13; the same scenarios double as the release
+  gate. Kafka version matrix (e.g. last two supported clients) is a P14 concern.
+- **Golden files** for KIP-467 responses (produce v9 flexible encoding) to lock wire
+  compatibility.
+
+## 7. Risks, open items, honest costs
+
+- **Event-loop exposure**: synchronous CPU (JSON parse of a large value) runs on the
+  filter-dispatch thread. Mitigations today: document non-blocking contract; bounded
+  worker pool offload for `ApplyTo` payloads is a **P14-evaluate** item (feasible:
+  payload work is pure), but do not add it until measured.
+- **SPI permanence**: once external plugins exist, both SPIs are public API forever.
+  Mitigation: P4/P5 freeze + `japicmp` + additive-only evolution; `TransformException`
+  semantics and `StepOutcome` are published knowingly.
+- **Internal kroxylicious record model**: upstream could change `io.kroxylicious...internal`
+  without notice; pin + CI against the deployment version; adapter concentrated in
+  `manipulation-records` so the blast radius is one module.
+- **Encoding edge cases inherited from the port**: delete-horizon batches × timestamp
+  edits fail the transform (fail-closed) — documented, acceptable; carry the unit test.
+- **Zero-marshalling is probabilistic**, never a correctness property; family-mismatch
+  lint + `payload.transcodes` metric make it observable. Cross-codec-family pipelines
+  degrade gracefully to bytes-SPI cost.
+- **Throughput vs ordering**: in-order emission is mandatory; a slow record
+  head-of-line blocks its batch and everything after it on that connection. Accepted
+  (Kafka ordering semantics); bounded by the budget.
+- **Jackson 2 vs 3** for `manipulation-format-json`: Jackson 2 for interop with the
+  rest of the JVM Kafka ecosystem; Jackson 3 possible later behind the same codec id —
+  decide in P11 after a spike (proof: tree identity parity).
+- **L2 SPI publication timing**: L2 ships with the first format plugin (P11), not
+  before — avoids publishing an unvalidated seam. (The "publish L2 only after a second
+  format exists" note from `../kroxy-dm/plan-spi-layers.md` is adapted: here the first format
+  plugin exists in-repo at P11, which is sufficient to validate the seam; Avro comes
+  next and will be the second.)
+- **Shared budget service**: `manipulation-budget` is filter-scoped for now; if other
+  filters adopt it, promote to a proxy-scoped shared service via a well-known
+  `serviceClient("proxy.inflight-budget")` name (or plumb on `FilterFactoryContext` if
+  upstream cooperates later).
+- **Deliberately deferred**: `Pipeline` named templates; `header-matches()`;
+  `transformTimeout` (20s deferral backstop stands); `throttle_time_ms` politeness on
+  produce responses; cross-format mapping plugins; share-fetch ITs.
+- **Double documentation**: this file supersedes `../kroxy-dm/plan-spi.md`, `../kroxy-dm/plan-spi-layers.md`
+  and `../kroxy-dm/plan-allocation.md` — they are kept for history and marked superseded; do not
+  edit them to track implementation drift.
+
+## 8. Where everything went (source-document map)
+
+From **`../kroxy-dm/plan-spi.md`**: `RecordEdit.andThen` + `ResolvedRecord` (§3.5/P3); window
+issues (issue-gate fix P2; `TransformOptions` javadoc P2); drop-direction rule
+(§4.1, P6/P7); pristine passthrough guarantee (§3.4, P6); "what gets deleted" list
+(§3.1 P2, §3.4, §9 below); fold shape incl. per-record window accounting (§3.2, P7);
+honest costs (§7). Its `BufferTransform` deprecation note is answered by deleting the
+family outright (P4/P6).
+
+From **`../kroxy-dm/plan-spi-layers.md`** (design baseline): two-layer SPI and the asymmetric seam
+(§3); `StepOutcome` union + `StepFailure` + decorators (§3.2/§4.4, P4/P7/P8); error
+model incl. KIP-467 produce `respond`, fetch-side partition rewrite, validation
+layering, always-map `onError` (§4.4, P8); `ApplyTo` bridge and one-level nesting (§3.3,
+P7); L2 zero-marshalling rule, `Payload`/`CodecTag`, lazy write, never-retain rule,
+cross-format loud failure, byte-stage rule (§3.3, P5/P11); codec-uniformity lint (P7/P11);
+SDK helpers (Framing, SchemaFingerprints — `manipulation-sdk`, P11+ as needs arise);
+config shape with `onError` default/override (§3.4, P6/P8); deletion list (§9);
+honest costs & open items (§7). Its "published only after a second format" deferral is
+adapted (§7). Note: layers plan's engine references now point at `manipulation-records`.
+
+From **`../kroxy-dm/plan-allocation.md`**: the whole of P9 (`InflightBudget`, Layers A/B/C,
+threading rules, failure-semantics table encoded in §4/P8/P9, config block,
+metrics, oversized-item rule, FIFO no-starvation, idempotent release
+acquire-around-the-whole-operation Gotcha #1, accounting completeness Gotcha #2).
+Engine-level Layer C is marked stretch; the issue-gate fix stays mandatory (P2).
+
+From the **architecture review** (record-manipulation review): fetch/share-fetch
+`records == null` NPE → passthrough short-circuit (P6); topic-id mapping failure NPE
+(produce/fetch inconsistent with share-fetch) → uniform skip+metric (P6); batch edits
+compiled-but-dropped (`compressionType`, `shiftTimestampBy`) → wired, never silently
+ignored (§4.6, P6); `RecordFrames.of` blind cast → checked (P2/P6); sync/async API
+duplication → single async SPI (P2/P4); parallel Buffer/Timestamp/Headers SPI families
+→ single L1 (P4/P6); window/W honesty (P2/P9); decompression bomb + double decompression
+(P9); no global accounting + no throttle hook → P9; `HeaderPredicate`/config validation
+gaps + `transformations` required-but-unused + `NamedTransformation` stub + `SchemaRef`/
+`SchemaRegistry` stubs + commented-out `createTransformations` → deleted (P6);
+`first-match-wins` undocumented ordering → replaced by ordered fold (P7); no metrics →
+`manipulation.records`/`manipulation.errors`/budget metrics (P6/P8/P9); wrong-field
+error message in `compileHeaderPredicate`, `DependencyKey`/`DependenciesImpl` NPEs,
+`CachingEntityResolver.UNBOUNDED`, unused `requireNoDependencies`, eager full-batch
+materialization on the dispatch thread → either fixed in port (P2) or deleted with the
+resolved-entities subsystem (P4/P6); event-loop CPU exposure → §7; KIP-467 precedent
+(`kroxylicious-record-validation`) reused (P8).
+
+## 9. Deleted from the investigation (not carried forward)
+
+`BufferTransform(Service)`, `TimestampTransform(Service)`, `HeadersTransform` and their
+module's `META-INF/services` entries; the resolved-entities subsystem (`Facet`,
+`EntityResolver`, `CachingEntityResolver`, `LookupKeyExtractor`, `ResolvedEntities`,
+`Dependencies`, `DependencyKey`, `DependenciesImpl`); `requireNoDependencies`;
+sync `RecordTransform` and sync `RecordFrames.apply*` terminals; filter config
+`transformations`, `NamedTransformation`, `SchemaRef`/`SchemaRegistry` (as *filter*
+config; may return as plugin config later); `RecordManipulationConfig`'s stale javadoc
+and the three mutually inconsistent documentation drafts; the `manipulation`-module
+codecs wiring (`JsonRead`/`AvroRead`/`ProtoRead` etc. — superseded by the L2 codec
+seam); `RecordValueTransform`/`RecordKeyTransform`/`*TimestampTransform` demo services
+(replaced by real plugins in P10–P11); the hardcoded `windowSize(50)` (now config).
+
+## 10. Definition of done
+
+0.1.0 is releasable when: all phases P0–P14 are merged; the four useful plugins
+(`OnError` from P8, `InjectHeader` from P10, `JsonRemoveFields` from P11, and optionally
+`JsonApplyPatch` from P12) pass ITs against a real cluster; the budget fault-injection
+test demonstrates throttling rather than failure; docs are published; `japicmp` gates
+the SPIs; and the release checklist runs clean from a fresh clone.
