@@ -472,13 +472,15 @@ inherit the silent discard. *(Done: fail closed with attribution, per the notes.
 recommendation.)* The javadoc audit and the worked package-info example (§3 principle 6)
 are tracked in P14.
 
-**P3 — Edit algebra** (`manipulation-records`).
+**P3 — Edit algebra** (`manipulation-records`). *Landed* — commit `5edc84f`.
 `RecordEdit.andThen` (scalar last-writer-wins; header patch concat; later `REPLACE_ALL`
 supersedes) and `RecordEdit.resolve(RecordView)` → `ResolvedRecord`; internal sharing
 with `FieldEdits.resolve*` preferred over duplication. *Tests*: matrix tests for
 `andThen` (empty/identity/supersede/concat/clear semantics); **parity tests: for every
 compression × edit kind, `new BatchEncoder` writes exactly `resolve()` output** (the
-load-bearing invariant); timestamp SET/SHIFT interplay.
+load-bearing invariant); timestamp SET/SHIFT interplay. Also landed as part of the
+phase: `ResolvedRecord` key/value are enforced read-only views (`asReadOnlyBuffer`);
+`resolve()` on a drop throws `IllegalStateException`.
 
 **P4 — L1 SPI module** (`manipulation-spi`).
 Depends on `manipulation-records` (for `BatchView`/`RecordView`/`RecordEdit`/`ResolvedRecord`).
