@@ -103,7 +103,7 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
                         m.when().direction(),
                         subjectPredicate(m.when().clientSubject()),
                         topicPredicate(m.when().inTopic()),
-                        m.then().compressionType(),
+                        m.then().compressionType().toCompressionType(),
                         m.then().shiftTimestampBy(),
                         errorPolicy,
                         steps));

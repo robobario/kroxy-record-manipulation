@@ -14,10 +14,12 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import io.kroxylicious.identity.Subject;
+import io.kroxylicious.kafka.common.record.internal.CompressionType;
 import io.kroxylicious.proxy.authentication.User;
 import io.kroxylicious.proxy.plugin.PluginConfigurationException;
 import io.kroxylicious.proxy.plugin.UnknownPluginInstanceException;
 
+import io.github.tombentley.kroxylicious.manipulation.filter.config.CompressionTarget;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Manipulation;
@@ -124,6 +126,34 @@ class RecordManipulationTest {
         assertThat(compiled.shiftTimestampBy()).isNull();
         assertThat(compiled.steps()).isEmpty();
         assertThat(compiled.errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.FAIL);
+    }
+
+    @Test
+    void preserveCompressionCompilesToKeepSource() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(CompressionTarget.PRESERVE, null, List.of(), null)));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.compiledManipulations().getFirst().compressionType()).isNull();
+    }
+
+    @Test
+    void explicitCompressionCompilesToTheEngineCodec() {
+        assertThat(compileCompression(CompressionTarget.NONE)).isEqualTo(CompressionType.NONE);
+        assertThat(compileCompression(CompressionTarget.GZIP)).isEqualTo(CompressionType.GZIP);
+        assertThat(compileCompression(CompressionTarget.SNAPPY)).isEqualTo(CompressionType.SNAPPY);
+        assertThat(compileCompression(CompressionTarget.LZ4)).isEqualTo(CompressionType.LZ4);
+        assertThat(compileCompression(CompressionTarget.ZSTD)).isEqualTo(CompressionType.ZSTD);
+    }
+
+    private CompressionType compileCompression(CompressionTarget target) {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(target, null, List.of(), null)));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        return init.compiledManipulations().getFirst().compressionType();
     }
 
     @Test

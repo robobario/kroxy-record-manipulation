@@ -12,6 +12,7 @@ import io.kroxylicious.proxy.config.ConfigParser;
 import io.kroxylicious.proxy.config.Configuration;
 import io.kroxylicious.proxy.config.NamedFilterDefinition;
 
+import io.github.tombentley.kroxylicious.manipulation.filter.config.CompressionTarget;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.RecordManipulationConfig;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,7 +35,7 @@ class PluginDiscoveryTest {
                       onError: { policy: respond }
                       manipulations:
                         - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
-                          then: { compressionType: ZSTD, shiftTimestampBy: 5m, steps: [] }
+                          then: { compressionType: zstd, shiftTimestampBy: 5m, steps: [] }
                 defaultFilters: [ manipulate ]
                 virtualClusters:
                   - name: default
@@ -57,7 +58,7 @@ class PluginDiscoveryTest {
         assertThat(config.windowSize()).isEqualTo(25);
         assertThat(config.onError().policy().name()).isEqualTo("RESPOND");
         assertThat(config.manipulations()).hasSize(1);
-        assertThat(config.manipulations().get(0).then().compressionType().name()).isEqualTo("ZSTD");
+        assertThat(config.manipulations().get(0).then().compressionType()).isEqualTo(CompressionTarget.ZSTD);
         assertThat(config.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(java.time.Duration.ofMinutes(5));
     }
 

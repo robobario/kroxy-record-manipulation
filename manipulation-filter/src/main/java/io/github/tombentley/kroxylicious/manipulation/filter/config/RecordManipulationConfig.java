@@ -35,7 +35,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *   manipulations:
  *     - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
  *       then:
- *         compressionType: ZSTD
+ *         compressionType: zstd
  *         shiftTimestampBy: 5m
  *         steps:
  *           - plugin: InjectHeader

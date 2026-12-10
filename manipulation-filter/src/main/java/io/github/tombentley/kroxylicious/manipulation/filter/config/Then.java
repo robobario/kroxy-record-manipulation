@@ -9,8 +9,6 @@ package io.github.tombentley.kroxylicious.manipulation.filter.config;
 import java.time.Duration;
 import java.util.List;
 
-import io.kroxylicious.kafka.common.record.internal.CompressionType;
-
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
@@ -18,7 +16,9 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * an ordered pipeline of record-scope steps (the record axis), and an optional error policy overriding the
  * filter-wide default.
  *
- * @param compressionType recompress matched batches with this codec; absent keeps the source compression
+ * @param compressionType recompress matched batches with this codec; {@code preserve} (the default when the
+ *                        key is absent) keeps whatever codec the batch used. Spellings are the lowercase
+ *                        Kafka codec names; see {@link CompressionTarget}
  * @param shiftTimestampBy add this delta to every record's timestamp in matched batches; absent keeps the
  *                         timestamps. A {@link Duration} in the configuration, spelled compactly like every
  *                         other duration in the proxy's configuration ({@code 5m}, {@code -1h30m}).
@@ -27,15 +27,17 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * @param onError the error policy for this manipulation, overriding the filter-wide default for failures of
  *                this manipulation; absent inherits the filter-wide default
  */
-public record Then(@Nullable CompressionType compressionType,
+public record Then(CompressionTarget compressionType,
                    @Nullable Duration shiftTimestampBy,
                    List<StepConfig> steps,
                    @Nullable ErrorPolicy onError) {
 
     /**
-     * Normalizes the steps list to an unmodifiable copy; absent means empty.
+     * Normalizes the compression target to {@link CompressionTarget#PRESERVE} when absent, and the steps list
+     * to an unmodifiable copy (absent means empty).
      */
     public Then {
+        compressionType = compressionType != null ? compressionType : CompressionTarget.PRESERVE;
         steps = steps == null ? List.of() : List.copyOf(steps);
     }
 }

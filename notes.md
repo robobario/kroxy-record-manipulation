@@ -811,3 +811,73 @@ with the other pages. Full `mvn verify` green incl. the ITs. Facts worth recordi
 - Kafka client version matrix for the ITs (e.g. last two supported lines) was recorded as deferred to
   release time, per the phase definition — not decided here.
 - README's Documentation section now lists four pages.
+## 16. Compression configuration surface (2026-12-10)
+
+Operator feedback on the `compressionType` config axis, acted on before 0.1.0 (so no compat shims):
+
+- **Spellings are now the Kafka ones.** `Then.compressionType` no longer exposes the vendored
+  `io.kroxylicious.kafka.common.record.internal.CompressionType` enum (whose constants are SCREAMING and
+  whose `toString()` is lowercase — the trap the old docs called out). New config-side enum
+  `CompressionTarget` in `...filter.config` with lowercase `@JsonValue` wire spellings
+  (`preserve`, `none`, `gzip`, `snappy`, `lz4`, `zstd` — exactly Kafka's `compression.type` values), a
+  case-insensitive `@JsonCreator` (the established `ErrorPolicy.Policy` pattern), and no aliases
+  (no `uncompressed`). Unknown values fail binding with the expected-list message.
+  `then().compressionType()` is now non-null: absent is normalized to `preserve` in the compact
+  constructor (steps/onError do the same). `toCompressionType()` (package-private) maps PRESERVE → null
+  (keep source) at the `initialize()` boundary; `CompiledManipulation` stays vendored-`CompressionType`-typed
+  (null = keep), so the engine, encoder and their tests are untouched.
+- **`preserve` exists; `none` still forces uncompressed.** `preserve` = keep whatever codec the incoming
+  batch used (the old implicit default of absent, now explicit). The old docs conflated "absent" with keep;
+  now absent *is* `preserve`.
+- **Levels: not configurable, schema reserved for it.** Apache Kafka does support per-codec compression
+  levels (KIP-390: `compression.gzip.level`, `compression.lz4.level`, `compression.zstd.level` on producer,
+  topic and broker configs; not snappy). Decided (Tom, 2026-12-10): not implemented now, but the schema must
+  grow it without breaking changes. Shape chosen: keep `compressionType` scalar and add a `compressionLevel`
+  sibling key when the feature lands (one int is enough — exactly one codec is active per manipulation);
+  validated at startup against the configured codec's range (gzip 1–9 or -1, lz4 1–17, zstd -131072–22),
+  rejected for `snappy`/`none`/`preserve`. `compressionLevel` set today fails binding as an unknown key,
+  as before. Rejected: an object form (`compression: { type: zstd }`) — more verbose for the common case and
+  renames the operator key; string-or-object union — two spellings forever, against the single-spelling ethos.
+- **Incoming-level detection is a dead end; documented as such.** An incoming batch's compression level is not
+  recoverable from the wire format: zstd frames carry no level field (and single-segment frames, written for
+  small payloads, carry no Window_Descriptor either, so even the weak level→windowLog correlation is gone);
+  lz4 frames record only the block max size, not the strategy/level (and highCompressor vs fastCompressor is
+  indistinguishable); snappy has no levels at all. gzip's only signal is the XFL header byte (4 = fastest,
+  2 = max, else unspecified, RFC 1952 §2.3.1) — and Java's own `GZIPOutputStream` **always writes XFL=0**
+  (verified experimentally: the JDK hand-writes the gzip header; `def.setLevel` after construction has no
+  effect on it; XFL=0 for every level tested), so Kafka→Kafka gzip traffic carries no signal either. Only some
+  native producers (zlib via librdkafka, Go's compress/gzip, Python's gzip) set XFL, and only for levels 1 and
+  9. Decided: **no detection, no hint** — same-codec recompression happens at the codec default (zstd 3,
+  lz4 9, gzip's JDK default), exactly what Kafka itself does everywhere. The KIP-390 `compressionLevel`
+  config, when it lands, is the supported way to control the level; `Compression.of(type).build()` in
+  `BatchEncoder` is the only call site that takes a level, so the change is contained.
+  Not implemented deliberately: a gzip-XFL best-effort hint (4→1, 2→9) — producer-dependent, often absent,
+  and can only fire for `gzip`; revisit only if operators ask.
+
+Docs (operator-reference `then` table, new "Compression levels" subsection), javadoc on
+`CompressionTarget`/`Then`, and `plan-manipulation.md` spellings updated.
+## 17. Needs fixing (2026-12-10) — flagged by Tom in review of the compression docs
+
+- **Legacy-format batch (magic < 2) + any non-keep edit ⇒ the transform fails, and the whole
+  request/response fails with it** (the P2 fail-closed decision; `BatchEncoder` throws
+  `IllegalStateException`; `manipulation.errors{policy=fail}`; connection closed). Tom's judgement
+  (2026-12-10): this is **not a good default**. A legacy batch (Kafka 4 cannot produce v0/v1; only
+  old segments read from the broker can carry them) should not be able to take down an entire
+  produce request or fetch response because a batch edit — possibly one the operator considers
+  routine (recompression) — can't be applied. To decide: what should happen instead (e.g. forward
+  the batch untouched and count/log it, or drop only those edits with a metric, or fail only that
+  partition rather than the message), and whether it interacts with `onError`. **Behaviour is left
+  unchanged for now**; the operator-reference page still documents fail-closed reality. Do not
+  "fix" this silently — it needs a design decision and tests.
+- **Same-codec `compressionType` still decodes and re-encodes the batch.** `RecordFrames.encodeBatch`
+  only takes the pristine byte-copy fast path when the batch edit is all-keep (i.e. no
+  `compressionType` configured at all). Configuring `compressionType: zstd` on an incoming zstd
+  batch therefore decompresses and re-compresses it (at the codec default) even when no record
+  edit, no drop and no timestamp shift is configured — extra CPU, and output bytes and level can
+  change for no operator-visible reason. Tom's expectation: recompression only happens when the
+  configured codec differs from the incoming codec. That is not what the engine does today (and
+  cannot be promised in general: with record edits, same-codec batches must be re-encoded). The
+  correct short-circuit is narrower: same codec + no member edits + no drops + KEEP/SETTIMESTAMP
+  timestamp modes (SHIFT is already covered by the header-only path) ⇒ copy verbatim. Docs were
+  reworded to describe current behaviour rather than the expectation; the short-circuit is a
+  candidate fix, not a decision taken.

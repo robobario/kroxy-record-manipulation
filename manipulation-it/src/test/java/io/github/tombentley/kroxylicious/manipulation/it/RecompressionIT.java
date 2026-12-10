@@ -41,7 +41,7 @@ class RecompressionIT extends BaseIT {
         var filter = manipulationFilter(Map.of(
                 "manipulations", List.of(Map.of(
                         "when", intoCluster(topic.name()),
-                        "then", Map.of("compressionType", "ZSTD")))));
+                        "then", Map.of("compressionType", "zstd")))));
         var config = proxy(cluster)
                 .addToFilterDefinitions(filter)
                 .addToDefaultFilters(filter.name());

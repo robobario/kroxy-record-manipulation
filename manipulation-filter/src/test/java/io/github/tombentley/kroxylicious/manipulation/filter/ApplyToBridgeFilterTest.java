@@ -26,6 +26,7 @@ import io.kroxylicious.kafka.common.record.internal.MutableRecordBatch;
 import io.kroxylicious.testing.filter.assertj.MockFilterContextAssert;
 import io.kroxylicious.testing.filter.context.MockFilterContext;
 
+import io.github.tombentley.kroxylicious.manipulation.filter.config.CompressionTarget;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Manipulation;
@@ -137,7 +138,7 @@ class ApplyToBridgeFilterTest {
 
     @Test
     void batchAxisAndRecordPipelineComposeInOnePass() {
-        var filter = filter(config(new Then(CompressionType.ZSTD, null, List.of(valueUpperCase()), null)));
+        var filter = filter(config(new Then(CompressionTarget.ZSTD, null, List.of(valueUpperCase()), null)));
         var request = produceRequest(records("a-b-c"));
         var header = new io.kroxylicious.kafka.common.message.RequestHeaderData();
         var context = MockFilterContext.builder(header, request).build();

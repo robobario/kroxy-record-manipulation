@@ -64,7 +64,7 @@ class RecordManipulationConfigBindingTest {
                           withType: io.kroxylicious.proxy.authentication.User
                           withName: alice
                     then:
-                      compressionType: ZSTD
+                      compressionType: zstd
                       shiftTimestampBy: 5m
                       steps: []
                       onError: { policy: drop }
@@ -83,7 +83,7 @@ class RecordManipulationConfigBindingTest {
         assertThat(m.when().inTopic()).isEqualTo(TopicName.is("orders"));
         assertThat(m.when().clientSubject().containsPrincipal())
                 .isEqualTo(PrincipalMatch.is("io.kroxylicious.proxy.authentication.User", "alice"));
-        assertThat(m.then().compressionType().name()).isEqualTo("ZSTD");
+        assertThat(m.then().compressionType()).isEqualTo(CompressionTarget.ZSTD);
         assertThat(m.then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
         assertThat(m.then().steps()).isEmpty();
         assertThat(m.then().onError().policy()).isEqualTo(ErrorPolicy.Policy.DROP);
@@ -103,7 +103,7 @@ class RecordManipulationConfigBindingTest {
         var m = config.manipulations().get(0);
         assertThat(m.when().inTopic()).isNull();
         assertThat(m.when().clientSubject()).isNull();
-        assertThat(m.then().compressionType()).isNull();
+        assertThat(m.then().compressionType()).isEqualTo(CompressionTarget.PRESERVE);
         assertThat(m.then().shiftTimestampBy()).isNull();
         assertThat(m.then().steps()).isEmpty();
         assertThat(m.then().onError()).isNull();
@@ -207,8 +207,48 @@ class RecordManipulationConfigBindingTest {
         assertBindingFails("""
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
+                    then: { compressionType: brotli }
+                """, "Unknown compressionType 'brotli'");
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
                     then: { compressionType: BROTLI }
-                """, "BROTLI");
+                """, "Unknown compressionType 'BROTLI'");
+    }
+
+    @Test
+    void bindsEveryCompressionSpellingCaseInsensitively() throws IOException {
+        for (CompressionTarget target : CompressionTarget.values()) {
+            var lower = bind("""
+                    manipulations:
+                      - when: { direction: INTO_CLUSTER }
+                        then: { compressionType: %s }
+                    """.formatted(target.wire()));
+            assertThat(lower.manipulations().get(0).then().compressionType()).isEqualTo(target);
+
+            var upper = bind("""
+                    manipulations:
+                      - when: { direction: INTO_CLUSTER }
+                        then: { compressionType: %s }
+                    """.formatted(target.name()));
+            assertThat(upper.manipulations().get(0).then().compressionType()).isEqualTo(target);
+        }
+    }
+
+    @Test
+    void compressionTypeSpellingsAreTheKafkaLowercaseOnes() throws IOException {
+        var config = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { compressionType: preserve }
+                """);
+        assertThat(config.manipulations().get(0).then().compressionType()).isEqualTo(CompressionTarget.PRESERVE);
+        assertThat(CompressionTarget.PRESERVE.wire()).isEqualTo("preserve");
+        assertThat(CompressionTarget.NONE.wire()).isEqualTo("none");
+        assertThat(CompressionTarget.GZIP.wire()).isEqualTo("gzip");
+        assertThat(CompressionTarget.SNAPPY.wire()).isEqualTo("snappy");
+        assertThat(CompressionTarget.LZ4.wire()).isEqualTo("lz4");
+        assertThat(CompressionTarget.ZSTD.wire()).isEqualTo("zstd");
     }
 
     @Test

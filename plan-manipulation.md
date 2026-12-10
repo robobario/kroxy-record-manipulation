@@ -328,7 +328,7 @@ config:
   manipulations:
     - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
       then:
-        compressionType: ZSTD        # batch axis — wired or rejected at startup, never silently dropped
+        compressionType: zstd        # batch axis — preserve (default) | none | gzip | snappy | lz4 | zstd; wired or rejected at startup, never silently dropped
         shiftTimestampBy: 5m
         steps:                       # record axis — ordered fold
           - plugin: InjectHeader

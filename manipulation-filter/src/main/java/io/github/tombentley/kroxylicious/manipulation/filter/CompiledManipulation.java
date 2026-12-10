@@ -33,6 +33,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * @param subjectGuard tests the subject of the client on whose behalf the records are being processed
  * @param topicMatcher tests the record's topic name; null-safe (matches nothing when the topic is unresolved)
  * @param compressionType recompress matched batches with this codec; null keeps the source compression
+ *                        (the configured {@code preserve} resolves to null here)
  * @param shiftTimestampBy add this delta to every record's timestamp; null keeps the timestamps
  * @param errorPolicy the error policy in effect for this manipulation
  * @param steps the record-axis steps, configured at startup and applied in order; empty for passthrough
