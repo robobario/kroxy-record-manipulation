@@ -638,7 +638,7 @@ asserting work serializes, nothing is dropped, budget is released on failure, an
 20s defer backstop still applies; allocation smoke (no unbounded retention across
 100 sequential manipulations — measured).
 
-**P10 — Useful plugin: header injection** (`manipulation-plugins`).
+**P10 — Useful plugin: header injection** (`manipulation-plugins`). *Landed* — commit `ab8a64e`.
 `InjectHeader` (L1): `key`, `value` (static string, or `${epochMilli}`-style single
 placeholder if wanted — keep minimal: static value only in v1), `whenAbsent`/`replace`
 option via `HeaderEdits`. Demonstrates L1 + header fold interacting with record-axis
