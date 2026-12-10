@@ -134,7 +134,7 @@ record of intent, this deviation is worth reconciling there.
 ## 6. Edit algebra status (context for P4+)
 
 - P3 (edit algebra) landed: see git log for `feat(records): P3`.
-  - `RecordEdit.andThen` + `ResolvedRecord` as planned. Internals: `FieldEdits.andThen` (scalars
+  - `RecordEdit.andThen` + `ResolvedRecord` as planned. Internals: `MemberEdits.andThen` (scalars
     last-writer-wins including clears; headers composed) and `HeaderEdits.andThen` (PATCH∘PATCH concatenates
     op lists; an earlier REPLACE_ALL followed by a PATCH folds eagerly — the patch is applied over the
     replacement at composition time; any later REPLACE_ALL supersedes all earlier header state). Drops are
@@ -210,7 +210,7 @@ record of intent, this deviation is worth reconciling there.
     to it in a few lines.
   - `Payload` is a sum type over `private sealed Backing` (`BytesBacking` = read-only slice view
     of the source, `TreeBacking` = (tree, tag snapshot, writer codec, memoized encode)). No
-    nullable-field invariants. `ofBytes` wraps `slice().asReadOnlyBuffer()` — zero copies,
+    nullable instance fields. `ofBytes` wraps `slice().asReadOnlyBuffer()` — zero copies,
     content shared; `bytes()` returns a fresh `duplicate()` per call (position 0, limit size).
     Wire-derived buffers share the record block: documented as valid only until the record's
     processing completes; never retained.
@@ -259,7 +259,7 @@ record of intent, this deviation is worth reconciling there.
   executor). The investigation called it in `initialize()`, which would have failed startup on a real proxy.
   Now the executor is captured in `createFilter()`; `Init` carries only manipulations, services and `windowSize`.
 - **KIP-951/KIP-516 name resolution fixed**: produce v13 (KIP-951) and fetch v13 (KIP-516) carry a `topicId`
-  and *no* `name`/`topic` field at all — `name()`/`topic()` return `null`, not `""`, so the investigation's
+  and *no* `name`/`topic` message field at all — `name()`/`topic()` return `null`, not `""`, so the investigation's
   `name().isEmpty()` NPE'd on exactly the versions it was meant to handle. Port: null-or-empty ⇒ resolve via
   `context.topicNames(...)`; unresolvable ⇒ topic matches no manipulation, counted via
   `manipulation.name_mapping_failures` and logged WARN; uniform across all three paths. The investigation's

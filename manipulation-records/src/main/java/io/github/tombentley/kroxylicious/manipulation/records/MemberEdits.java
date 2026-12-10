@@ -14,15 +14,14 @@ import io.kroxylicious.kafka.common.header.Header;
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
- * The per-field
- * (key / value / headers) description of what changes, with each field defaulting to "keep the original".
+ * Description of the changes to the record's members (key / value / headers), with each member defaulting to "keep the original".
  *
  * <p>This is deliberately package-private: the two public edit types present it as their own symmetric
  * surface, so there is no duplicated logic while the public types remain independent.</p>
  */
-final class FieldEdits {
+final class MemberEdits {
 
-    static final FieldEdits KEEP = new FieldEdits(false, null, false, null, HeaderEdits.keep());
+    static final MemberEdits KEEP = new MemberEdits(false, null, false, null, HeaderEdits.keep());
 
     private final boolean keyEdited;
     private final @Nullable ByteBuffer key;
@@ -30,9 +29,9 @@ final class FieldEdits {
     private final @Nullable ByteBuffer value;
     private final HeaderEdits headers;
 
-    private FieldEdits(boolean keyEdited, @Nullable ByteBuffer key,
-                       boolean valueEdited, @Nullable ByteBuffer value,
-                       HeaderEdits headers) {
+    private MemberEdits(boolean keyEdited, @Nullable ByteBuffer key,
+                        boolean valueEdited, @Nullable ByteBuffer value,
+                        HeaderEdits headers) {
         this.keyEdited = keyEdited;
         this.key = key;
         this.valueEdited = valueEdited;
@@ -57,10 +56,10 @@ final class FieldEdits {
     }
 
     /**
-     * Composes this field edit with {@code after}, applying this edit's changes first. Scalar fields are
+     * Composes this member edit with {@code after}, applying this edit's changes first. Scalar members are
      * last-writer-wins (an edit in {@code after} wins, including a clear); header edits compose in call order.
      */
-    FieldEdits andThen(FieldEdits after) {
+    MemberEdits andThen(MemberEdits after) {
         if (isKeep()) {
             return after;
         }
@@ -154,11 +153,11 @@ final class FieldEdits {
             return this;
         }
 
-        FieldEdits build() {
+        MemberEdits build() {
             if (!keyEdited && !valueEdited && headers.isKeep()) {
                 return KEEP;
             }
-            return new FieldEdits(keyEdited, key, valueEdited, value, headers);
+            return new MemberEdits(keyEdited, key, valueEdited, value, headers);
         }
     }
 }

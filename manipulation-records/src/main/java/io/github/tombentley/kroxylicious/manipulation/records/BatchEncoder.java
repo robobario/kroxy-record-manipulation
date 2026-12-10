@@ -44,7 +44,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *       the batch's offset/sequence range (Kafka {@code RETAIN_EMPTY} semantics).</li>
  * </ul>
  *
- * <p>All v2 byte-exactness (header field offsets, attribute packing, CRC-32C) is delegated to the public
+ * <p>All v2 byte-exactness (batch header field offsets, attribute packing, CRC-32C) is delegated to the public
  * {@link DefaultRecordBatch#writeHeader} / {@link DefaultRecordBatch#writeEmptyHeader} and
  * {@link DefaultRecord#writeTo}; this class only decides what to copy versus re-encode.</p>
  *
@@ -99,15 +99,15 @@ final class BatchEncoder {
             throw new IllegalStateException("timestamp transforms are not supported on delete-horizon batches");
         }
 
-        boolean anyFieldEdited = false;
+        boolean anyMemberEdited = false;
         int survivors = 0;
         for (RecordEdit edit : edits) {
             if (edit.isDrop()) {
                 continue;
             }
             survivors++;
-            if (!edit.fields().isKeep()) {
-                anyFieldEdited = true;
+            if (!edit.members().isKeep()) {
+                anyMemberEdited = true;
             }
         }
         boolean anyDropped = survivors < edits.size();
@@ -129,7 +129,7 @@ final class BatchEncoder {
         long newMaxTimestamp = batchEdit.transformTimestamp(source.maxTimestamp());
 
         // Header-only fast path: a uniform shift leaves every record's bytes (and timestampDelta) untouched.
-        if (tsMode == TimestampMode.SHIFT && !anyFieldEdited && !anyDropped && !compressionChanged) {
+        if (tsMode == TimestampMode.SHIFT && !anyMemberEdited && !anyDropped && !compressionChanged) {
             int headerPos = out.position();
             batch.writeTo(out);
             int size = source.sizeInBytes();
@@ -176,7 +176,7 @@ final class BatchEncoder {
                 if (edit.isDrop()) {
                     continue;
                 }
-                if (edit.fields().isKeep() && tsMode != TimestampMode.SET) {
+                if (edit.members().isKeep() && tsMode != TimestampMode.SET) {
                     // Unedited record under KEEP/SHIFT: its on-wire bytes are still valid, so splice verbatim.
                     if (compress) {
                         scratch = writeSliceToStream(dos, block, recStart, len, scratch);
@@ -188,10 +188,10 @@ final class BatchEncoder {
                     }
                 }
                 else {
-                    FieldEdits fields = edit.fields();
-                    ByteBuffer key = fields.resolveKey(view);
-                    ByteBuffer value = fields.resolveValue(view);
-                    Header[] headers = fields.resolveHeaders(view);
+                    MemberEdits members = edit.members();
+                    ByteBuffer key = members.resolveKey(view);
+                    ByteBuffer value = members.resolveValue(view);
+                    Header[] headers = members.resolveHeaders(view);
                     int offsetDelta = (int) (view.offset() - baseOffset);
                     long timestampDelta = batchEdit.transformTimestamp(view.timestamp()) - newBaseTimestamp;
                     DefaultRecord.writeTo(dos, offsetDelta, timestampDelta, key, value, headers);

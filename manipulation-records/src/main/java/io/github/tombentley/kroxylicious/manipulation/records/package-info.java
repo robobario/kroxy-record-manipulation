@@ -14,7 +14,7 @@
  *   <li>read-only views — {@link io.github.tombentley.kroxylicious.manipulation.records.BatchView} and
  *       {@link io.github.tombentley.kroxylicious.manipulation.records.RecordView} — over record batches,</li>
  *   <li>the edit model — {@link io.github.tombentley.kroxylicious.manipulation.records.RecordEdit},
- *       {@link io.github.tombentley.kroxylicious.manipulation.records.BatchEdit} and their header/field flavours,
+ *       {@link io.github.tombentley.kroxylicious.manipulation.records.BatchEdit} and their header/member flavours,
  *       along with {@link io.github.tombentley.kroxylicious.manipulation.records.ResolvedRecord}, the resolved
  *       form of a record after an edit has been applied,</li>
  *   <li>a byte-splicing encoder, and the asynchronous, bounded-window driver

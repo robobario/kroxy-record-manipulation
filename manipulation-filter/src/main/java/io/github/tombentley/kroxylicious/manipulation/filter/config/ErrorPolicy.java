@@ -17,8 +17,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * The terminal policy applied when a manipulation of a record fails.
  *
  * <p>The policy is always expressed as a map in configuration, with {@code policy} as the only
- * discriminant: {@code onError: { policy: fail }}. The map may grow further members over time; unknown
- * members are rejected like any other configuration error.</p>
+ * discriminant: {@code onError: { policy: fail }}. The map may grow further entries over time; unknown
+ * keys are rejected like any other configuration error.</p>
  *
  * <p>The configured policy is direction-sensitive: some policies are only legal for records flowing in
  * one direction. A configuration that violates those rules is rejected when the filter starts, not when

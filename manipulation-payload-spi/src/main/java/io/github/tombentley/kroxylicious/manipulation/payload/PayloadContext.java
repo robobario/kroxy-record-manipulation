@@ -7,8 +7,8 @@
 package io.github.tombentley.kroxylicious.manipulation.payload;
 
 /**
- * The seam a payload-scope transform uses to decode a field and to re-encode one, handed to every invocation
- * of {@link PayloadTransform#apply}.
+ * The seam a payload-scope transform uses to decode a record member's payload and to re-encode one, handed to
+ * every invocation of {@link PayloadTransform#apply}.
  *
  * <p>The implementation handed to a transform inside a managed pipeline may observe these calls — for example,
  * to count transcodes — and behaves exactly as specified here. {@link #simple()} provides the same behaviour
@@ -20,7 +20,7 @@ public interface PayloadContext {
      * Reads the payload with the given codec. Behaves exactly as {@link Payload#as(PayloadCodec)}: the carried
      * tree is returned as-is iff the tags match and the tree type fits; otherwise the payload is re-encoded
      * with its carrying codec (at most one encode) and parsed with this one.
-     * @param payload the field's payload (never null)
+     * @param payload the member's payload (never null)
      * @param codec the codec to read with (never null)
      * @param <T> the tree type
      * @return the tree, never null

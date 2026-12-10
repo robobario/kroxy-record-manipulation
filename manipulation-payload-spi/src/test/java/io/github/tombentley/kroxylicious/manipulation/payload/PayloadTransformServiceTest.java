@@ -41,20 +41,20 @@ class PayloadTransformServiceTest {
             public PayloadTransform configure(String config, PayloadInitializationContext context) {
                 assertThat(config).isEqualTo("cfg");
                 assertThat(context).isSameAs(NO_CONTEXT);
-                return (field, ctx) -> CompletableFuture.completedFuture(field);
+                return (member, ctx) -> CompletableFuture.completedFuture(member);
             }
         };
 
         PayloadTransform transform = service.configure("cfg", NO_CONTEXT);
-        Payload field = Payload.ofBytes(ByteBuffer.wrap(new byte[]{ 1, 2, 3 }));
-        Payload result = transform.apply(field, PayloadContext.simple()).toCompletableFuture().join();
-        assertThat(result).isSameAs(field);
+        Payload member = Payload.ofBytes(ByteBuffer.wrap(new byte[]{ 1, 2, 3 }));
+        Payload result = transform.apply(member, PayloadContext.simple()).toCompletableFuture().join();
+        assertThat(result).isSameAs(member);
     }
 
     @Test
     void defaultCloseIsANoOp() {
-        PayloadTransformService<String> service = (config, context) -> (field, context2) -> CompletableFuture
-                .completedFuture(field);
+        PayloadTransformService<String> service = (config, context) -> (member, context2) -> CompletableFuture
+                .completedFuture(member);
         PayloadTransform transform = service.configure("cfg", NO_CONTEXT);
         // must not throw
         service.close(transform);
@@ -66,7 +66,7 @@ class PayloadTransformServiceTest {
         PayloadTransformService<String> service = new PayloadTransformService<String>() {
             @Override
             public PayloadTransform configure(String config, PayloadInitializationContext context) {
-                return (field, ctx) -> CompletableFuture.completedFuture(field);
+                return (member, ctx) -> CompletableFuture.completedFuture(member);
             }
 
             @Override

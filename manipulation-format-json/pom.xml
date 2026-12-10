@@ -20,7 +20,7 @@
     <artifactId>manipulation-format-json</artifactId>
 
     <name>Record Manipulation — JSON Format</name>
-    <description>L2 JSON (Jackson 2) payload codec and JSON field operations such as JsonRemoveFields.</description>
+    <description>L2 JSON (Jackson 2) payload codec and property operations such as JsonRemoveProperties.</description>
 
     <dependencies>
         <dependency>

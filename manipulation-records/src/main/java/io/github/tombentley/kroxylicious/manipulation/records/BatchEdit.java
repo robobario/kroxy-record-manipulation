@@ -18,7 +18,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * format's delta encoding.</p>
  *
  * <p>Everything else about a batch's framing (base offset, producer id/epoch, base sequence, last offset delta,
- * …) is immutable: those fields are coupled to broker/client exactly-once semantics and are always preserved
+ * …) is immutable: those batch header fields are coupled to broker/client exactly-once semantics and are always preserved
  * verbatim.</p>
  *
  * <p>The two timestamp transforms are mutually exclusive:</p>

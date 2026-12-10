@@ -8,7 +8,7 @@ package io.github.tombentley.kroxylicious.manipulation.payload;
 
 /**
  * The factory for a payload-scope step. One service instance is configured per configured step, once, at
- * startup; the configured {@link PayloadTransform} is then applied to every field the step targets.
+ * startup; the configured {@link PayloadTransform} is then applied to every record member the step targets.
  *
  * <p>Everything expensive — compiling expressions, fetching schemas or keys, opening connections — belongs in
  * {@link #configure}, not in the transform. {@code configure} is called on the startup thread; failure there
@@ -24,7 +24,7 @@ public interface PayloadTransformService<C> {
      * the way out is unspecified. Checked exceptions cannot be thrown, by design.
      * @param config the step's configuration (never null)
      * @param context supplies the services and plugins declared alongside the steps (never null)
-     * @return the transform to apply to each field (never null)
+     * @return the transform to apply to each targeted record member (never null)
      */
     PayloadTransform configure(C config, PayloadInitializationContext context);
 

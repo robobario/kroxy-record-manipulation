@@ -14,7 +14,7 @@ import java.util.function.Consumer;
 import io.kroxylicious.kafka.common.header.Header;
 
 /**
- * <p>An immutable, composable description of the changes to make to a record. The editable fields are the record's key,
+ * <p>An immutable, composable description of the changes to make to a record. The editable record members are the record's key,
  * value and headers; each defaults to "keep the original".</p>
  *
  * <p>A fetch (consume) path record may also be {@link #drop() dropped}. Dropping is safe on the consume path — it mirrors
@@ -22,18 +22,18 @@ import io.kroxylicious.kafka.common.header.Header;
  * and not on {@link BatchEdit}.</p>
  *
  * <p>Record timestamps cannot be changed individually, but some bulk transformations are supported, see {@link BatchEdit}.</p>
- * <p>Offset, sequence and producer fields cannot be changed; survivors of a drop keep their original offsets.</p>
+ * <p>Offset, sequence and producer batch header fields cannot be changed; survivors of a drop keep their original offsets.</p>
  */
 public final class RecordEdit {
 
-    private static final RecordEdit KEEP = new RecordEdit(FieldEdits.KEEP, false);
-    private static final RecordEdit DROP = new RecordEdit(FieldEdits.KEEP, true);
+    private static final RecordEdit KEEP = new RecordEdit(MemberEdits.KEEP, false);
+    private static final RecordEdit DROP = new RecordEdit(MemberEdits.KEEP, true);
 
-    private final FieldEdits fields;
+    private final MemberEdits members;
     private final boolean drop;
 
-    private RecordEdit(FieldEdits fields, boolean drop) {
-        this.fields = fields;
+    private RecordEdit(MemberEdits members, boolean drop) {
+        this.members = members;
         this.drop = drop;
     }
 
@@ -78,7 +78,7 @@ public final class RecordEdit {
      * {@return true if this edit leaves the record unchanged}
      */
     public boolean isKeep() {
-        return !drop && fields.isKeep();
+        return !drop && members.isKeep();
     }
 
     /**
@@ -92,7 +92,7 @@ public final class RecordEdit {
      * Composes this edit with {@code after}: the result applies this edit's changes first, then {@code after}'s,
      * over the same original record.
      *
-     * <p>Scalar fields (key, value) are last-writer-wins: if {@code after} sets the key or value (or clears
+     * <p>Scalar members (key, value) are last-writer-wins: if {@code after} sets the key or value (or clears
      * it), that wins; otherwise this edit's edit — if any — stands. Header patches compose in call order; a
      * wholesale replacement in {@code after} supersedes all earlier header state. A drop in either operand
      * makes the composed edit drop the record.</p>
@@ -104,7 +104,7 @@ public final class RecordEdit {
     public RecordEdit andThen(RecordEdit after) {
         Objects.requireNonNull(after, "after");
         boolean drop = this.drop || after.drop;
-        FieldEdits composed = fields.andThen(after.fields);
+        MemberEdits composed = members.andThen(after.members);
         if (!drop && composed.isKeep()) {
             return keep();
         }
@@ -134,41 +134,41 @@ public final class RecordEdit {
         if (drop) {
             throw new IllegalStateException("a drop edit has no resolved form — the record is not written");
         }
-        return new ResolvedRecord(fields.resolveKey(original), fields.resolveValue(original),
-                fields.resolveHeaders(original), original.timestamp());
+        return new ResolvedRecord(members.resolveKey(original), members.resolveValue(original),
+                members.resolveHeaders(original), original.timestamp());
     }
 
     /**
      * {@return true if this edit changes the record's key}
      */
     public boolean editsKey() {
-        return fields.editsKey();
+        return members.editsKey();
     }
 
     /**
      * {@return true if this edit changes the record's value}
      */
     public boolean editsValue() {
-        return fields.editsValue();
+        return members.editsValue();
     }
 
     /**
      * {@return true if this edit changes the record's headers}
      */
     public boolean editsHeaders() {
-        return fields.editsHeaders();
+        return members.editsHeaders();
     }
 
-    FieldEdits fields() {
-        return fields;
+    MemberEdits members() {
+        return members;
     }
 
     /**
-     * A builder for a {@link RecordEdit}. Unset fields default to keeping the original.
+     * A builder for a {@link RecordEdit}. Unset members default to keeping the original.
      */
     public static final class Builder {
 
-        private final FieldEdits.Builder fields = new FieldEdits.Builder();
+        private final MemberEdits.Builder members = new MemberEdits.Builder();
 
         private Builder() {
         }
@@ -179,7 +179,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder key(ByteBuffer newKey) {
-            fields.key(newKey);
+            members.key(newKey);
             return this;
         }
 
@@ -188,7 +188,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder clearKey() {
-            fields.clearKey();
+            members.clearKey();
             return this;
         }
 
@@ -198,7 +198,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder value(ByteBuffer newValue) {
-            fields.value(newValue);
+            members.value(newValue);
             return this;
         }
 
@@ -207,7 +207,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder clearValue() {
-            fields.clearValue();
+            members.clearValue();
             return this;
         }
 
@@ -217,7 +217,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder headers(HeaderEdits headerEdits) {
-            fields.headers(headerEdits);
+            members.headers(headerEdits);
             return this;
         }
 
@@ -229,7 +229,7 @@ public final class RecordEdit {
         public Builder headers(Consumer<HeaderEdits.Builder> headerEdits) {
             HeaderEdits.Builder b = HeaderEdits.builder();
             headerEdits.accept(b);
-            fields.headers(b.build());
+            members.headers(b.build());
             return this;
         }
 
@@ -239,7 +239,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder setHeaders(List<Header> headers) {
-            fields.headers(HeaderEdits.replaceWith(headers));
+            members.headers(HeaderEdits.replaceWith(headers));
             return this;
         }
 
@@ -248,7 +248,7 @@ public final class RecordEdit {
          * @return this builder
          */
         public Builder clearHeaders() {
-            fields.headers(HeaderEdits.clear());
+            members.headers(HeaderEdits.clear());
             return this;
         }
 
@@ -257,7 +257,7 @@ public final class RecordEdit {
          * @return the composed {@link RecordEdit}
          */
         public RecordEdit build() {
-            FieldEdits built = fields.build();
+            MemberEdits built = members.build();
             return built.isKeep() ? keep() : new RecordEdit(built, false);
         }
     }

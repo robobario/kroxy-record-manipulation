@@ -9,7 +9,7 @@ the source material onto this plan. The explorative work this plan is based on l
 `../kroxy-dm` (branch `record-manipulation-plans`).
 
 The project implements a Kroxylicious **filter plugin** plus its **own SPIs** for
-record manipulation: per-record transforms, composable payload (field) transforms,
+record manipulation: per-record transforms, composable payload transforms (one per record member),
 and bounded resource usage. It requires **no changes to `kroxylicious-runtime` or
 `kroxylicious-api`** (see §2).
 
@@ -30,7 +30,7 @@ groundwork, signing groundwork — as an ordered fold of single-purpose plugins,
   over-subscription throttles clients (paused socket reads) instead of OOM-ing the proxy,
 - a real integration-test suite against a real proxy and a real Kafka cluster,
 - a minimal set of genuinely useful plugins proving the SPI is fit for purpose:
-  L1 header injection, and L2 JSON (Jackson) field removal by JSONPath and, as a
+  L1 header injection, and L2 JSON (Jackson) property removal by JSONPath and, as a
   stretch, RFC 6902 JSON Patch.
 
 Explicitly out of scope for now: record encryption/decryption or KMS integration
@@ -110,9 +110,9 @@ L1  manipulation-spi        Record scope, whole-record power, async: RecordTrans
                             (StepEdit | StepFailure). Signing, header injection, framing,
                             record encryption, per-record authz, fetch-side drop.
 
-L2  manipulation-payload-spi  One field in, one out, bytes as the seam currency:
+L2  manipulation-payload-spi  One record member in, one out, bytes as the seam currency:
                             PayloadTransform(Service), immutable self-describing Payload,
-                            PayloadCodec (+ zero-marshalling rule). Masking, field
+                            PayloadCodec (+ zero-marshalling rule). Masking, record member
                             encryption, redaction, format conversion.
 ```
 
@@ -136,10 +136,24 @@ Principles (carried from `../kroxy-dm/plan-spi-layers.md`):
    lives in regular comments or nowhere. Fewer documented promises = more freedom to
    change later. Unspecified behaviour is unspecified on purpose.
 
+### Terminology (binding on docs, code, config and log messages)
+
+A **record member** is one of the record's key, its value, or one of its headers — the unit the
+record scope rewrites and the unit the payload scope applies a step to. The bare word *field* is
+never used for a record member, because payload formats have fields (or properties) of their own
+and the two meanings must never be confusable. Qualified uses are fine, following the construct's
+own vocabulary: *schema field* (Avro/Protobuf), *property* (JSON — matching JSON Schema; RFC 8259
+says "member"), *batch header field* / *message field* (Kafka wire formats), *instance field*
+(Java), *config field* (filter configuration). Accordingly: the L0 engine uses `MemberEdits` /
+`members()`, the L2 SPI says "record member", the JSON plugins speak of removing properties
+(`JsonRemoveProperties`), and no javadoc, plan section, config key or log message uses "field"
+unqualified. When a source document or upstream codebase uses "field" for a record part,
+normalize to "record member" on the way in; never introduce the bare word for a new construct.
+
 ### 3.1 L0 engine essentials (port + fix)
 
 Views (`BatchView`, `RecordView`), edit types (`RecordEdit`, `BatchEdit`,
-`FieldEdits`, `HeaderEdits`), encoder (`RecordFrames`/`BatchEncoder`), and the async
+`MemberEdits`, `HeaderEdits`), encoder (`RecordFrames`/`BatchEncoder`), and the async
 `AsyncTransformDriver` with `TransformOptions` (window size W, assembly executor).
 
 Changes relative to the investigation code, applied during the port (phase P2/P3):
@@ -220,8 +234,8 @@ Semantics (contract, enforced at the fold boundary and in review):
 
 ```java
 public interface PayloadTransform {
-    /** Bytes in / bytes out. Never sees null (the bridge skips absent fields). */
-    CompletionStage<Payload> apply(Payload field, PayloadContext context);
+    /** Bytes in / bytes out. Never sees null (the bridge skips absent record members). */
+    CompletionStage<Payload> apply(Payload member, PayloadContext context);
 }
 public interface PayloadTransformService<C> {
     PayloadTransform configure(C config, TransformInitializationContext context);
@@ -288,7 +302,7 @@ steps:
       to: value                 # key | value | header(x-trace-id) — closed enum; header = exact name
       absent: skip              # skip | fail | clear   (default: skip)
       via:                      # L2 plugin, resolved + instanceof-checked at startup
-        plugin: JsonRemoveFields
+        plugin: JsonRemoveProperties
         config: { remove: ["$.card.cvv"] }
 ```
 
@@ -321,7 +335,7 @@ config:
           - plugin: ApplyTo
             config:
               to: value
-              via: { plugin: JsonRemoveFields, config: { remove: ["$.card.cvv"] } }
+              via: { plugin: JsonRemoveProperties, config: { remove: ["$.card.cvv"] } }
         onError: { policy: respond }  # optional; overrides filter default
 ```
 
@@ -356,7 +370,7 @@ byte-identical to what the proxy writes*).
 ## 4. Semantics pinned down
 
 1. **Stage output** is `StepOutcome` only; `keep()` is the only identity; a null buffer
-   means "clear the field" (spelled `clearKey()/clearValue()` in the edit builder),
+   means "clear the record member" (spelled `clearKey()/clearValue()` in the edit builder),
    never "keep"; drop is fetch-only and enforced at the fold boundary.
 2. **Ordering**: config order significant and documented; header `REPLACE_ALL`
    supersedes; scalars last-writer-wins; fold cost O(stages × record).
@@ -413,7 +427,7 @@ manipulation/                      parent pom (dependencyManagement, build, CI)
 │                                  batch axis, onError plumbing, KIP-467 respond, metrics
 ├── manipulation-plugins/          small genuinely-useful L1 plugins:
 │                                  InjectHeader, OnError (absorber decorator)
-├── manipulation-format-json/      L2 JSON codec (Jackson 2) + JsonRemoveFields (JSONPath)
+├── manipulation-format-json/      L2 JSON codec (Jackson 2) + JsonRemoveProperties (JSONPath)
 │                                  [+ JsonApplyPatch (RFC 6902) — optional P12]
 ├── manipulation-test-plugins/     scripted/recording plugins for unit & integration tests
 └── manipulation-it/               integration tests: real proxy + real Kafka cluster
@@ -441,13 +455,13 @@ checkstyle/spotbugs/enforcer), license headers, `.gitignore`, CI workflow, READM
 Review: pom correctness only.
 
 **P1 — L0 engine, part 1: read model & edits** (`manipulation-records`). *Landed* —
-commit `5ebdd98`. Port `BatchView`/`BatchViewImpl`, `RecordView`/`RecordViewImpl`, `FieldEdits`,
+commit `5ebdd98`. Port `BatchView`/`BatchViewImpl`, `RecordView`/`RecordViewImpl`, `MemberEdits`,
 `HeaderEdits` (with the ordered-op/duplicate-key semantics and all its unit tests),
 `RecordEdit`, `BatchEdit`. javadoc honest about bounds; control-batch handling left for
 P2. *Tests*: **no standalone `HeaderEdits`/edit-type test classes existed in the
 investigation** (their semantics were exercised only through the encoder), so direct
 unit tests were written against the edit model — `HeaderEdits.apply()` semantics incl.
-ordered ops over duplicate keys and `WhenAbsent` fallbacks, `RecordEdit`/`FieldEdits`
+ordered ops over duplicate keys and `WhenAbsent` fallbacks, `RecordEdit`/`MemberEdits`
 resolution, `BatchEdit` modes and mutual exclusion, view framing metadata. The
 encode/splice scaffolding tests for the non-compressed case were **deferred to P2**
 (they require the encoder).
@@ -475,7 +489,7 @@ are tracked in P14.
 **P3 — Edit algebra** (`manipulation-records`). *Landed* — commit `5edc84f`.
 `RecordEdit.andThen` (scalar last-writer-wins; header patch concat; later `REPLACE_ALL`
 supersedes) and `RecordEdit.resolve(RecordView)` → `ResolvedRecord`; internal sharing
-with `FieldEdits.resolve*` preferred over duplication. *Tests*: matrix tests for
+with `MemberEdits.resolve*` preferred over duplication. *Tests*: matrix tests for
 `andThen` (empty/identity/supersede/concat/clear semantics); **parity tests: for every
 compression × edit kind, `new BatchEncoder` writes exactly `resolve()` output** (the
 load-bearing invariant); timestamp SET/SHIFT interplay. Also landed as part of the
@@ -576,7 +590,7 @@ failed partitions rewritten `records=null` + `errorCode`, siblings deliver; **`O
 L1 decorator plugin** (`on: permanent|any`, `substitute: {clearValue: true}` etc.) in
 `manipulation-plugins`; `manipulation.errors{policy,category}` metric; WARN log per
 manipulation on passthrough (never silent). *Tests*: full policy × direction matrix;
-KIP-467 response asserted field-by-field in a produce harness (batch ordinal correct
+KIP-467 response asserted record-by-record in a produce harness (batch ordinal correct
 for multi-batch partitions); dependency→`UNKNOWN_SERVER_ERROR`; absorber precedence
 (downstream sees failure; first absorber wins; non-absorbed → terminal policy); fetch
 partition rewrite leaves siblings intact; passthrough counted and logged. The
@@ -617,16 +631,16 @@ one fold, ITs cover client-visible effect in P13.
 
 **P11 — Useful plugins: JSON format** (`manipulation-format-json`).
 Jackson-2-backed `PayloadCodec<JsonNode>` (+ `CodecTag("json", null)` — schemaless)
-passed through the L2 SPI; **`JsonRemoveFields`**: `remove: ["<json-path>", ...]`
-(JSONPath, compiled once at configure), removes matching object members, no-op on miss,
+passed through the L2 SPI; **`JsonRemoveProperties`**: `remove: ["<json-path>", ...]`
+(JSONPath, compiled once at configure), removes matching properties, no-op on miss,
 clear error on non-JSON payload ("payload is not JSON"); tree-carry identity path
 (no re-encode when nothing changed) — asserted via `PayloadCodec` conformance kit +
-zero-marshal counter. *Tests*: nested removal, array member removal, missing path,
+zero-marshal counter. *Tests*: nested removal, property removal inside arrays, missing path,
 type-mismatched path, invalid JSON error message, identity no-op keeps bytes (splice
 preserved), conformance kit passes, big-doc sanity.
 
 **P12 — (optional) `JsonApplyPatch`** (`manipulation-format-json`).
-RFC 6902 JSON Patch via `jackson-jsonpatch`; same plugin shape as JsonRemoveFields;
+RFC 6902 JSON Patch via `jackson-jsonpatch`; same plugin shape as JsonRemoveProperties;
 skip if P11 already proves the point or review load is high.
 
 **P13 — Integration tests** (`manipulation-it`).
@@ -766,7 +780,7 @@ duplication → single async SPI (P2/P4); parallel Buffer/Timestamp/Headers SPI 
 gaps + `transformations` required-but-unused + `NamedTransformation` stub + `SchemaRef`/
 `SchemaRegistry` stubs + commented-out `createTransformations` → deleted (P6);
 `first-match-wins` undocumented ordering → replaced by ordered fold (P7); no metrics →
-`manipulation.records`/`manipulation.errors`/budget metrics (P6/P8/P9); wrong-field
+`manipulation.records`/`manipulation.errors`/budget metrics (P6/P8/P9); wrong-config-field
 error message in `compileHeaderPredicate`, `DependencyKey`/`DependenciesImpl` NPEs,
 `CachingEntityResolver.UNBOUNDED`, unused `requireNoDependencies`, eager full-batch
 materialization on the dispatch thread → either fixed in port (P2) or deleted with the
@@ -790,7 +804,7 @@ seam); `RecordValueTransform`/`RecordKeyTransform`/`*TimestampTransform` demo se
 ## 10. Definition of done
 
 0.1.0 is releasable when: all phases P0–P14 are merged; the four useful plugins
-(`OnError` from P8, `InjectHeader` from P10, `JsonRemoveFields` from P11, and optionally
+(`OnError` from P8, `InjectHeader` from P10, `JsonRemoveProperties` from P11, and optionally
 `JsonApplyPatch` from P12) pass ITs against a real cluster; the budget fault-injection
 test demonstrates throttling rather than failure; docs are published; `japicmp` gates
 the SPIs; and the release checklist runs clean from a fresh clone.

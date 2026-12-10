@@ -62,7 +62,7 @@ class BatchViewTest {
     }
 
     @Test
-    void recordsAreExposedInOrderWithTheirFields() {
+    void recordsAreExposedInOrderWithTheirMembers() {
         MemoryRecords input = MemoryRecords.withRecords(0L, Compression.NONE,
                 new SimpleRecord(100L, "k0".getBytes(UTF_8), "v0".getBytes(UTF_8),
                         new Header[]{ new RecordHeader("h", bytes("x")) }),

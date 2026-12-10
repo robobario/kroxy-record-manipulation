@@ -213,7 +213,7 @@ class RecordEditAndThenTest {
     }
 
     @Test
-    void dropCarriesTheOtherEditsFields() {
+    void dropCarriesTheOtherEditsMembers() {
         RecordEdit composed = RecordEdit.drop().andThen(RecordEdit.value(bb("v")));
         assertThat(composed.isDrop()).isTrue();
         assertThat(composed.editsValue()).isTrue();

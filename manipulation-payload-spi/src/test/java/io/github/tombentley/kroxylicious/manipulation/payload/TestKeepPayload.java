@@ -15,6 +15,6 @@ public final class TestKeepPayload implements PayloadTransformService<String> {
 
     @Override
     public PayloadTransform configure(String config, PayloadInitializationContext context) {
-        return (field, context2) -> CompletableFuture.completedFuture(field);
+        return (member, context2) -> CompletableFuture.completedFuture(member);
     }
 }

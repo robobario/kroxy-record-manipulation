@@ -5,23 +5,28 @@
  */
 
 /**
- * <p>The payload-scope plugin contract for record manipulation: one field in, one field out, with bytes as
+ * <p>The payload-scope plugin contract for record manipulation: one record member in, one record member out, with bytes as
  * the currency of the seam. A plugin implements
  * {@link io.github.tombentley.kroxylicious.manipulation.payload.PayloadTransformService}; the framework
  * configures one {@link io.github.tombentley.kroxylicious.manipulation.payload.PayloadTransform} per configured
- * step and applies it to every field the step targets. An absent field is skipped by the calling machinery; a
+ * step and applies it to every record member the step targets. An absent member is skipped by the calling machinery; a
  * transform is never invoked for it.</p>
+ *
+ * <p><b>Terminology.</b> A <em>record member</em> is one of the record's key, its value, or one of its headers —
+ * the unit a step is applied to. The word "field" is deliberately never used for a record member, because
+ * payload formats have fields of their own. Inside a format, use the format's own vocabulary:
+ * <em>schema field</em> (Avro, Protobuf), <em>property</em> (JSON).</p>
  *
  * <p>What a caller must know:</p>
  * <ul>
  *   <li><b>Lifecycle.</b> {@code configure} is called once, at startup, on the startup thread — throw any
  *       unchecked exception to fail startup instead of running misconfigured. The configured transform is then
- *       invoked once per targeted field. {@code close} is called at shutdown, after which the transform is
+ *       invoked once per targeted record member. {@code close} is called at shutdown, after which the transform is
  *       never invoked again.</li>
  *   <li><b>Threading.</b> Transforms are invoked on the calling flow's assembly thread, sequentially with
- *       respect to the steps before and after them for the same field. Steps for different records (and
- *       different fields) may run concurrently, so transform instances must be thread-safe and must not carry
- *       per-field mutable state; per-field state belongs in locals. The returned stage may be completed on
+ *       respect to the steps before and after them for the same record member. Steps for different records (and
+ *       different members) may run concurrently, so transform instances must be thread-safe and must not carry
+ *       per-member mutable state; per-member state belongs in locals. The returned stage may be completed on
  *       any thread; do not block on the calling thread — run slow work on your own executor and complete the
  *       stage when it finishes.</li>
  *   <li><b>The zero-marshalling rule.</b> {@code context.read(p, codec)} reuses the tree {@code p} already
@@ -31,7 +36,7 @@
  *       guessing. {@code context.write(codec, tree)} never encodes: encoding happens at most once, the first
  *       time {@link io.github.tombentley.kroxylicious.manipulation.payload.Payload#bytes()} is called. A stage
  *       that returns its argument payload, reference-identical, changes nothing.</li>
- *   <li><b>Byte-oriented steps</b> (compression, HMAC, base64) call {@code field.bytes()}, do their work on
+ *   <li><b>Byte-oriented steps</b> (compression, HMAC, base64) call {@code member.bytes()}, do their work on
  *       the bytes, and return {@code Payload.ofBytes(...)}. They never trigger an encode they did not ask
  *       for, and a carried tree is encoded at most once for them.</li>
  *   <li><b>Validity window.</b> The payload, its buffers, and every tree handed out by {@code read} are valid
@@ -71,8 +76,8 @@
  *
  *     @Override
  *     public PayloadTransform configure(Config config, PayloadInitializationContext context) {
- *         return (field, context) -> {
- *             ByteBuffer in = field.bytes();
+ *         return (member, context) -> {
+ *             ByteBuffer in = member.bytes();
  *             byte[] bytes = new byte[in.remaining()];
  *             in.get(bytes);
  *             for (int i = 0; i < bytes.length; i++) {
@@ -86,8 +91,8 @@
  * }
  * }</pre>
  *
- * <p>A codec-using step instead reads its field with {@code context.read(field, CODEC)}, edits the returned
- * tree in place, and returns {@code context.write(CODEC, tree)} when it changed anything, or {@code field}
+ * <p>A codec-using step instead reads its member with {@code context.read(member, CODEC)}, edits the returned
+ * tree in place, and returns {@code context.write(CODEC, tree)} when it changed anything, or {@code member}
  * when it did not.</p>
  */
 @ReturnValuesAreNonnullByDefault

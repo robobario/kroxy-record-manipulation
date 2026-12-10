@@ -296,7 +296,7 @@
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchViewImpl.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordView.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordViewImpl.java</exclude>
-                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/FieldEdits.java</exclude>
+                                    <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/MemberEdits.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</exclude>
                                     <exclude>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</exclude>
@@ -335,7 +335,7 @@
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchViewImpl.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordView.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordViewImpl.java</include>
-                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/FieldEdits.java</include>
+                                    <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/MemberEdits.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/HeaderEdits.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/RecordEdit.java</include>
                                     <include>src/main/java/io/github/tombentley/kroxylicious/manipulation/records/BatchEdit.java</include>

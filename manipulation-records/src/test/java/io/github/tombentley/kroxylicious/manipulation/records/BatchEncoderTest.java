@@ -486,7 +486,7 @@ class BatchEncoderTest {
 
     @ParameterizedTest
     @MethodSource("compressions")
-    void setTimestampsComposesWithFieldEditAndDrop(Compression compression) {
+    void setTimestampsComposesWithMemberEditAndDrop(Compression compression) {
         // Given
         MemoryRecords input = MemoryRecords.withRecords(0L, compression,
                 new SimpleRecord(100L, "k0".getBytes(UTF_8), "v0".getBytes(UTF_8)),

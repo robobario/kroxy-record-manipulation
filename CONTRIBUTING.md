@@ -45,6 +45,11 @@ mvn formatter:format impsort:sort
   release docs. Commit messages and planning shorthand must not leak into public Javadoc:
   docs ship as standalone reference and must make sense to a reader who has read none of
   the planning documents.
+- **Terminology.** The editable parts of a record are *record members* (key, value, headers); the unqualified
+  word "field" is never used for them. Payload formats use their own vocabulary: *schema field*
+  (Avro/Protobuf), *property* (JSON), *batch header field* / *message field* (Kafka wire formats),
+  *instance field* (Java), *config field* (filter configuration). The binding list lives in the
+  Terminology section of the plan.
 - **Commit messages.** Use conventional-commit-style prefixes where practical
   (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`, `build:`), matching Kroxylicious practice.
 - **Sign-off.** Every commit must carry a `Signed-off-by:` trailer (`git commit -s`),

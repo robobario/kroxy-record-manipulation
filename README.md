@@ -18,12 +18,12 @@ and signing — as an ordered pipeline of single-purpose plugins.
 |---|---|
 | `manipulation-records` | Core engine: batch/record views, edit model, byte-splicing encoder, async bounded-window driver (ported from Kroxylicious) |
 | `manipulation-spi` | Record-scope plugin SPI (a plugin transforms whole records) |
-| `manipulation-payload-spi` | Payload-scope plugin SPI (a plugin transforms one field's bytes; self-contained) |
+| `manipulation-payload-spi` | Payload-scope plugin SPI (a plugin transforms one record member's bytes; self-contained) |
 | `manipulation-sdk` | SDK helpers for plugin authors |
 | `manipulation-budget` | Inflight byte-permit budget bounding record-processing memory |
 | `manipulation-filter` | The Kroxylicious filter plugin itself |
 | `manipulation-plugins` | Built-in plugins (e.g. `InjectHeader`, `OnError`) |
-| `manipulation-format-json` | JSON (Jackson 2) payload codec and field operations |
+| `manipulation-format-json` | JSON (Jackson 2) payload codec and property operations |
 | `manipulation-test-plugins` | Scripted/recording plugins for unit and integration tests |
 | `manipulation-it` | Integration tests against a real proxy and Kafka cluster |
 

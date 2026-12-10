@@ -13,7 +13,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
- * One field's payload flowing through a payload-scope transform: either the raw bytes of the field, or a
+ * One record member's payload flowing through a payload-scope transform: either the raw bytes of the member, or a
  * parsed tree tagged with the codec that produced it. A payload is a handle, not a copy — the bytes it wraps
  * are read-only views sharing memory with their source, and a carried tree is the very object the producing
  * stage wrote.

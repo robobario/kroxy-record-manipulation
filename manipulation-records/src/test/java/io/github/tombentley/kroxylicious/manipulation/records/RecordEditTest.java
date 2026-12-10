@@ -58,7 +58,7 @@ class RecordEditTest {
     }
 
     @Test
-    void builderTracksEachFieldIndependently() {
+    void builderTracksEachMemberIndependently() {
         RecordEdit keyOnly = RecordEdit.builder().key(bb("k")).build();
         assertThat(keyOnly.editsKey()).isTrue();
         assertThat(keyOnly.editsValue()).isFalse();
@@ -91,7 +91,7 @@ class RecordEditTest {
         assertThat(edit.editsHeaders()).isTrue();
 
         StubRecordView record = new StubRecordView(List.of(header("a", "1")));
-        Header[] resolved = edit.fields().resolveHeaders(record);
+        Header[] resolved = edit.members().resolveHeaders(record);
         assertThat(resolved).extracting(Header::key).containsExactly("x");
     }
 
@@ -100,7 +100,7 @@ class RecordEditTest {
         RecordEdit edit = RecordEdit.builder().clearHeaders().build();
 
         StubRecordView record = new StubRecordView(List.of(header("a", "1"), header("b", "2")));
-        assertThat(edit.fields().resolveHeaders(record)).isEmpty();
+        assertThat(edit.members().resolveHeaders(record)).isEmpty();
     }
 
     @Test
@@ -110,30 +110,30 @@ class RecordEditTest {
                 .build();
 
         StubRecordView record = new StubRecordView(List.of(header("a", "1")));
-        assertThat(edit.fields().resolveHeaders(record))
+        assertThat(edit.members().resolveHeaders(record))
                 .extracting(Header::key)
                 .containsExactly("a", "c");
     }
 
     @Test
-    void resolveFallsBackToOriginalFieldsWhenNotEdited() {
+    void resolveFallsBackToOriginalMembersWhenNotEdited() {
         RecordEdit edit = RecordEdit.keep();
         StubRecordView record = new StubRecordView(List.of(header("a", "1")));
 
-        assertThat(edit.fields().resolveKey(record)).isSameAs(record.key());
-        assertThat(edit.fields().resolveValue(record)).isSameAs(record.value());
-        assertThat(edit.fields().resolveHeaders(record)).isSameAs(record.headers());
+        assertThat(edit.members().resolveKey(record)).isSameAs(record.key());
+        assertThat(edit.members().resolveValue(record)).isSameAs(record.value());
+        assertThat(edit.members().resolveHeaders(record)).isSameAs(record.headers());
     }
 
     @Test
-    void resolveReturnsEditedFieldsWhenEdited() {
+    void resolveReturnsEditedMembersWhenEdited() {
         ByteBuffer k = bb("new-key");
         ByteBuffer v = bb("new-value");
         RecordEdit edit = RecordEdit.builder().key(k).value(v).build();
         StubRecordView record = new StubRecordView(List.of());
 
-        assertThat(edit.fields().resolveKey(record)).isSameAs(k);
-        assertThat(edit.fields().resolveValue(record)).isSameAs(v);
+        assertThat(edit.members().resolveKey(record)).isSameAs(k);
+        assertThat(edit.members().resolveValue(record)).isSameAs(v);
     }
 
     @Test
@@ -141,8 +141,8 @@ class RecordEditTest {
         RecordEdit edit = RecordEdit.builder().clearKey().clearValue().build();
         StubRecordView record = new StubRecordView(List.of());
 
-        assertThat(edit.fields().resolveKey(record)).isNull();
-        assertThat(edit.fields().resolveValue(record)).isNull();
+        assertThat(edit.members().resolveKey(record)).isNull();
+        assertThat(edit.members().resolveValue(record)).isNull();
     }
 
     // --- helpers ---
