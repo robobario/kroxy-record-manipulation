@@ -520,7 +520,7 @@ deliberate: the payload-scope context is its own type, `PayloadInitializationCon
 `PayloadCodec.treeType()` is abstract rather than `default` (a default cannot know the
 tree type, and the zero-marshalling rule needs one).
 
-**P6 — Filter skeleton, selection and passthrough** (`manipulation-filter`).
+**P6 — Filter skeleton, selection and passthrough** (`manipulation-filter`). *Landed* — commit `ef062a4`.
 Config records (`RecordManipulationConfig` with `onError` default + `manipulations` +
 `services`; `When` with `Direction`/`TopicName`/`SubjectMatch`; `Then` with batch axis
 (`compressionType`, `shiftTimestampBy`) and `steps:` list (empty allowed); `StepConfig`
@@ -537,7 +537,14 @@ consistent across the three paths — fix the investigation's ShareFetch-only ha
 pristine copy; control batches untouched; `RecordManipulationFilter` constructs the
 engine with an explicit `windowSize` from config (default 50), not a hardcoded value.
 Metrics scaffolding (`manipulation.records`, `manipulation.errors` — see P8).
-*Tests* (with vendored `MockFilterContext` + `manipulation-test-plugins` basics):
+The `shiftTimestampBy` Duration accepts ISO-8601 and the proxy's compact shorthand
+(lenient deserializer — the proxy's own parser binds only the compact form, so the
+`PT5M` spelling above needed that). The executor is taken in `createFilter`, not
+`initialize` (the initialize-time context carries no dispatch executor — the
+investigation's call would have failed startup on a real proxy). Empty steps +
+non-empty pipeline items are rejected at startup; the fold itself is P7.
+*Tests* (with `kroxylicious-filter-test-support`'s `MockFilterContext`, not a vendor;
+`manipulation-test-plugins` arrives in P7):
 config bind, direction/topic/subject/predicate matching, passthrough byte-equality,
 null-records fetch partition passthrough, name-mapping failure passthrough, unsupported
 config rejected at startup, produce/fetch/share-fetch paths.
