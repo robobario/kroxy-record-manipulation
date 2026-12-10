@@ -80,7 +80,8 @@
         <zjsonpatch.version>0.4.16</zjsonpatch.version>
         <slf4j.version>2.0.20</slf4j.version>
         <!-- Aligned with the version Kroxylicious' test harness builds against (testing-parent kafka.version);
-             the in-VM Kafka broker used by the ITs. kafka-clients is managed by the pinned kroxylicious BOM. -->
+             the in-VM Kafka broker used by the ITs. Nothing in this project compiles against kafka-clients —
+             the vendored record model in kroxylicious-api is self-contained. -->
         <kafka-broker.version>4.3.1</kafka-broker.version>
         <!-- Aligned with the version Kroxylicious' test harness builds against; used test-scoped by manipulation-it -->
         <awaitility.version>4.3.0</awaitility.version>

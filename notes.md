@@ -789,7 +789,9 @@ with the other pages. Full `mvn verify` green incl. the ITs. Facts worth recordi
   `io.kroxylicious.testing:testing-junit5-extension`, which lives on the `testing-parent` release
   train (pinned separately by `kroxylicious.testing.version`, 0.16.0). `testing-parent` 0.16.0 builds
   against `kafka.version` 4.3.1 with awaitility 4.3.0 and log4j 2.26.1 — matching the parent pom's
-  comments, so the alignments were documented as already correct, not re-pinned.
+  comments. (One claim in those comments did not survive checking: the kroxylicious BOM does not manage
+  `kafka-clients` — `kroxylicious-api` vendors the record model self-contained — so the doc now says this
+  project pins no kafka-clients at all; the pom comment was corrected to match.)
 - **The honest coupling to state was the API-surface one.** `manipulation-records` exposes
   Kroxylicious types in public signatures (`BatchView.compression()` → internal `CompressionType`,
   `RecordView.headers()`/`ResolvedRecord` → `Header`, `RecordFrames.of(BaseRecords)`,

@@ -207,7 +207,10 @@ explicitly. Misalignment does not fail at compile time; it fails every IT at sta
 a parameter-resolution error for `kafka/server/KafkaConfig`. If you bump one and forget
 the other, this is how you find out.
 
-`kafka-clients` needs no separate pin: it is managed by the Kroxylicious BOM.
+`kafka-clients` needs no pin here at all: nothing in this project compiles against it —
+the vendored model in `kroxylicious-api` is self-contained (its codec dependencies arrive
+with the artifact). The only Apache Kafka artifact this project pins is the broker jar
+for the ITs, aligned to the testing project as above.
 
 === `awaitility` and `log4j`
 
