@@ -710,9 +710,14 @@ Decisions made landing the phase:
   reference-identical, preserving the splice fast path, exactly like JsonRemoveProperties'
   no-op detection.
 
-**P13 — Integration tests** (`manipulation-it`).
-`io.kroxylicious.testing:testing-junit5-extension`: in-process real Kafka (KRaft) +
-real proxy with our plugin jars; JUnit 5. Scenarios (each a class):
+**P13 — Integration tests** (`manipulation-it`). *Landed* — commit `6c2022c`.
+`io.kroxylicious.testing:testing-junit5-extension` (annotation-driven cluster provisioning,
+single-broker in-VM KRaft by default, no docker) + `kroxylicious-integration-test-support`
+(the in-process proxy harness: `KroxyliciousTester`, `KroxyliciousConfigUtils.proxy(...)`,
+`NamedFilterDefinitionBuilder`, all version-aligned to `kroxylicious.version`) +
+`org.apache.kafka:kafka_2.13` declared test-scoped (its BOM marks it `provided`, so it must
+be brought explicitly) — JUnit 5, `failsafe` bound to `verify`, so `mvn -B -ntp verify` in CI
+runs them; there is no docker dependency anywhere. Scenarios (each a class):
 `InjectHeaderIT` (produce→consume header seen by consumer; produce-path fold with a
 value step composes), `JsonMaskIT` (produce CREDIT_CARD value masked to zeroes,
 verified by consuming), `FailClosedIT` (stage fails → connection closed / or KIP-467
@@ -720,8 +725,49 @@ verified by consuming), `FailClosedIT` (stage fails → connection closed / or K
 (fetch-direction `drop`/`passthrough`), `RecompressionIT` (snappy in → zstd out, broker
 accepts, consumer decodes), `BudgetThrottleIT` (tiny `inflightBudgetBytes` + slow scripted
 plugin ⇒ produce latency inflated, none failed, proxy alive), `OrderingIT` (multiple
-partitions, no interleaving corruption). *Tests*: the ITs themselves; a tiny `exec`
-smoke task in CI running them.
+partitions, no interleaving corruption). *Tests*: the ITs themselves; they run as part of
+`mvn verify` (the failsafe `integration-test`/`verify` goals), which is the CI gate.
+
+Decisions made landing the phase:
+- The proxy IT harness is `kroxylicious-integration-test-support`, not something in this
+  repo or the junit5 extension — `KroxyliciousTester` et al. ship there (it is in the
+  kroxylicious BOM; pinned to `kroxylicious.version` via dependencyManagement), and our
+  plugin jars reach the in-process proxy simply by being on the test classpath. The
+  annotation-driven API used by kroxylicious's own ITs — `@ExtendWith(KafkaClusterExtension.class)`,
+  `KafkaCluster`/`Topic` parameter injection, `@TopicPartitions(n)` — provisions the
+  in-VM KRaft cluster per test method.
+- `kafka_2.13` is `provided` scope in the testing BOM, so it is declared explicitly in
+  `manipulation-it` (test scope, version `kafka-broker.version` aligned to testing 0.16.0's
+  kafka.version property). Without it every IT errors with
+  `ParameterResolution ... kafka/server/KafkaConfig`.
+- Wire-level KIP-467 `recordErrors` (offending record's position within its batch,
+  multi-batch) stays pinned by the unit tests (`RecordManipulationFilterErrorTest`); the
+  ITs assert the client-visible surface instead — `INVALID_RECORD` surfaces as
+  `InvalidRecordException` (dependency failures as `UnknownServerException`), and nothing
+  is consumable afterwards. `recordErrors` are not exposed by the Java client.
+- `BudgetThrottleIT`: an oversized reservation (2 KB record against a 1 KiB budget with
+  `compressionRatio`/`outputToInputSizeRatio` = 1.0) is admitted only when the pool is
+  idle, so the second produce — a *different* manipulation on a different topic, matched
+  but without the gate — provably reaches the filter and is detained until the gated
+  record is released. Asserted with `LatencyPlugin` gates and a bounded
+  `futureB.get(2, SECONDS)` → `TimeoutException`, no sleeps. `LatencyPlugin` gates must
+  be released on every path (a `finally` releases the id, idempotently).
+- The empty-topic consume assertions poll for a bounded 3 s (`consumeExpectingEmpty`)
+  instead of 10 s — an empty topic yields nothing until poll times out, so the long poll
+  added ~30 s to the FailClosedIT for no signal.
+- `EchoPayload`/`UpperCasePayload` (empty-config payload plugins) accept a null
+  configuration, matching what the `via.config:` binding actually delivers when the key
+  is absent; the `Via.config` javadoc now states that absent means the plugin is
+  configured with null and a plugin that takes no configuration accepts that. (This was
+  found by the ITs, not by review — the first `via: { plugin: UpperCasePayload }` run
+  failed startup with `NullPointerException: config must not be null`.)
+- `maven-failsafe-plugin` needs explicit `integration-test`/`verify` executions — the
+  jar packaging binds nothing by default, and without them `mvn verify` was green while
+  running zero ITs. The ITs are the CI gate, not a separate job; they add ~30 s and
+  need no docker.
+- ITs resolve sibling modules from the reactor (`-pl manipulation-it -am verify`, as CI
+  does), never from a stale `~/.m2` — the installed 0.1.0-SNAPSHOTs can lag the working
+  tree (observed: services file missing `InjectHeader`, startup NPE-style confusion).
 
 **P14 — Hardening, docs, release 0.1.0.**
 Operator reference (full config schema incl. `resourceControl` and the `onError` table;
