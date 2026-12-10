@@ -429,7 +429,7 @@ manipulation/                      parent pom (dependencyManagement, build, CI)
 ├── manipulation-plugins/          small genuinely-useful L1 plugins:
 │                                  InjectHeader, OnError (absorber decorator)
 ├── manipulation-format-json/      L2 JSON codec (Jackson 2) + JsonRemoveProperties (JSONPath)
-│                                  [+ JsonApplyPatch (RFC 6902) — optional P12]
+│                                  + JsonApplyPatch (RFC 6902)
 ├── manipulation-test-plugins/     scripted/recording plugins for unit & integration tests
 └── manipulation-it/               integration tests: real proxy + real Kafka cluster
 ```
@@ -679,9 +679,36 @@ Decisions made landing the phase:
   path, `ApplyTo` → `JsonRemoveProperties`, cvv removed, non-JSON record fails the
   partition), then reverted; the durable client-visible proof is P13.
 
-**P12 — (optional) `JsonApplyPatch`** (`manipulation-format-json`).
-RFC 6902 JSON Patch via `jackson-jsonpatch`; same plugin shape as JsonRemoveProperties;
-skip if P11 already proves the point or review load is high.
+**P12 — `JsonApplyPatch`** (`manipulation-format-json`). *Landed* — commit `50e72cd`.
+RFC 6902 JSON Patch; same plugin shape as JsonRemoveProperties.
+Decisions made landing the phase:
+- The plan's "`jackson-jsonpatch`" does not exist on Maven Central. The plugin uses
+  `com.flipkart.zjsonpatch:zjsonpatch:0.4.16` (Apache-2.0). `JsonPatch.apply(patch, source)`
+  is called patch-first (zjsonpatch's argument order) and returns a copy of the document,
+  so a carried (shared, mutable) tree is never modified in place. The library's strict
+  RFC 6902 default mode is used (`CompatibilityFlags.defaults()` is empty).
+- Configure-time fail-fast is layered: our own per-operation checks run first (array of
+  operation objects; `op` one of `add`/`remove`/`replace`/`move`/`copy`/`test`; RFC 6901
+  JSON Pointer syntax for `path`/`from`, including `~0`/`~1` escapes; `value` required — but
+  may be JSON null — for `add`/`replace`/`test`; `from` required for `move`/`copy`; failures
+  name the operation's index), then `JsonPatch.validate` runs as a backstop. The backstop is
+  required because zjsonpatch leaks a raw `StringIndexOutOfBoundsException` for a bare
+  trailing `~` in a pointer; our checks reject that first with a legible message.
+- The patch is configured YAML-native — a list of operation objects bound as `JsonNode` —
+  not JSON embedded in a string, so there is no JSON-in-YAML escaping. Verified to bind
+  through the proxy's Jackson-YAML config binding (`ConfigParser` uses a YAML `ObjectMapper`
+  with `readValue(String, Class)`); the patch is deep-copied at bind time so the configured
+  transform holds a private snapshot.
+- Runtime failure semantics: a `test` operation whose value does not match, an unresolvable
+  pointer (missing member, array index out of bounds, adding through a missing parent) or any
+  other application failure fails the step with a message starting `payload could not be
+  patched` (operation, pointer and reason included, via the library's exception rendering);
+  the record then fails under the configured `onError` policy. Removing a member that does
+  not exist is a no-op, not an error. RFC 6902 `replace` is strict: the target member must
+  exist. Additional operation members are ignored, as RFC 6902 specifies.
+- A net-zero patch (e.g. `replace` with the value already present) leaves the payload
+  reference-identical, preserving the splice fast path, exactly like JsonRemoveProperties'
+  no-op detection.
 
 **P13 — Integration tests** (`manipulation-it`).
 `io.kroxylicious.testing:testing-junit5-extension`: in-process real Kafka (KRaft) +
@@ -717,7 +744,7 @@ benchmarks module (`manipulation-benchmarks`) scoped to splice vs re-encode.
 P0 → P1 → P2 → P3 ─┬→ P4 ─→ P6 → P7 → P8 → P9 ─┬→ P13 → P14
                    └→ P5 ─────────────┘        ├→ P10 ─┘
                                                ├→ P11 ─┘
-                                               └→ P12 (optional)
+                                               └→ P12
 ```
 
 P1–P3 are the port (mechanical but review-heavy: byte-exactness). P6–P8 are where the
@@ -845,7 +872,7 @@ seam); `RecordValueTransform`/`RecordKeyTransform`/`*TimestampTransform` demo se
 ## 10. Definition of done
 
 0.1.0 is releasable when: all phases P0–P14 are merged; the four useful plugins
-(`OnError` from P8, `InjectHeader` from P10, `JsonRemoveProperties` from P11, and optionally
+(`OnError` from P8, `InjectHeader` from P10, `JsonRemoveProperties` from P11, and
 `JsonApplyPatch` from P12) pass ITs against a real cluster; the budget fault-injection
 test demonstrates throttling rather than failure; docs are published; `japicmp` gates
 the SPIs; and the release checklist runs clean from a fresh clone.
