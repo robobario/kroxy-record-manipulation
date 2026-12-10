@@ -1,0 +1,146 @@
+/*
+ * Copyright Record Manipulation Contributors.
+ *
+ * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package io.github.tombentley.kroxylicious.manipulation.plugins;
+
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+import io.kroxylicious.proxy.plugin.Plugin;
+import io.kroxylicious.proxy.plugin.PluginConfigurationException;
+
+import io.github.tombentley.kroxylicious.manipulation.records.RecordEdit;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransform;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransformService;
+import io.github.tombentley.kroxylicious.manipulation.spi.StageInput;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepEdit;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepFailure;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepOutcome;
+import io.github.tombentley.kroxylicious.manipulation.spi.TransformException;
+import io.github.tombentley.kroxylicious.manipulation.spi.TransformInitializationContext;
+
+/**
+ * A decorator that absorbs failures reported by earlier steps in a record's pipeline.
+ *
+ * <p>When the pending outcome for the record is a {@link StepFailure} and its category matches {@code on}
+ * ({@code permanent} — the default — or {@code any}), the configured {@code substitute} edit is returned in
+ * its place: the record proceeds down the pipeline with the substitution applied, and the failure is absorbed.
+ * Otherwise the failure — or the pending edit, if there is no failure — passes through unchanged.</p>
+ *
+ * <p>Typical use: clear a member the flow cannot process rather than fail the record, e.g. clear the value of
+ * a record whose contents could not be parsed, keeping the rest of the record's members intact.</p>
+ *
+ * <p>Configuration:</p>
+ * <pre>{@code
+ * - plugin: OnError
+ *   config:
+ *     on: permanent            # permanent (the default) | any
+ *     substitute:
+ *       clearValue: true      # clearKey | clearValue | clearHeaders; at least one must be true
+ * }</pre>
+ *
+ * <p>{@code on: permanent} absorbs only permanent failures. Dependency failures (a registry, a key service,
+ * I/O) are left to be retried or to fail the record as configured; use {@code on: any} to absorb those too.</p>
+ *
+ * <p>The substitution is applied per record, after the steps before this one in the configured pipeline; steps
+ * after this one observe the substituted record, not the failure.</p>
+ */
+@Plugin(configType = OnError.Config.class)
+public final class OnError implements RecordTransformService<OnError.Config> {
+
+    /**
+     * Configuration for the plugin.
+     * @param on which failures to absorb: {@code permanent} (the default) or {@code any}
+     * @param substitute the edit to apply in place of a matching failure; at least one member must be set to true
+     */
+    public record Config(@JsonProperty String on, @JsonProperty Substitute substitute) {}
+
+    /**
+     * The members to clear when absorbing a failure.
+     * @param clearKey set the record's key to null
+     * @param clearValue set the record's value to null (a tombstone)
+     * @param clearHeaders remove all of the record's headers
+     */
+    public record Substitute(@JsonProperty Boolean clearKey, @JsonProperty Boolean clearValue, @JsonProperty Boolean clearHeaders) {}
+
+    /**
+     * Creates the plugin.
+     */
+    public OnError() {
+        // created by the plugin framework
+    }
+
+    @Override
+    public RecordTransform configure(Config config, TransformInitializationContext context) {
+        Objects.requireNonNull(config, "config must not be null");
+        Mode mode = parseOn(config.on());
+        RecordEdit substitution = substitution(config.substitute());
+        return new RecordTransform() {
+            @Override
+            public java.util.concurrent.CompletionStage<StepOutcome> transform(StageInput input) {
+                StepOutcome pending = input.pending();
+                if (!(pending instanceof StepFailure failure)) {
+                    // no failure to absorb; this step changes nothing
+                    return CompletableFuture.completedFuture(new StepEdit(RecordEdit.keep()));
+                }
+                if (mode == Mode.PERMANENT && failure.cause().category() != TransformException.Category.PERMANENT) {
+                    // not a failure this decorator absorbs: pass it through unchanged
+                    return CompletableFuture.completedFuture(failure);
+                }
+                return CompletableFuture.completedFuture(new StepEdit(substitution));
+            }
+        };
+    }
+
+    private enum Mode {
+        PERMANENT,
+        ANY
+    }
+
+    private static Mode parseOn(String on) {
+        if (on == null) {
+            return Mode.PERMANENT;
+        }
+        if ("permanent".equalsIgnoreCase(on)) {
+            return Mode.PERMANENT;
+        }
+        if ("any".equalsIgnoreCase(on)) {
+            return Mode.ANY;
+        }
+        throw new PluginConfigurationException("on must be 'permanent' or 'any' but was '" + on + "'");
+    }
+
+    private static boolean isTrue(Boolean flag) {
+        return flag != null && flag;
+    }
+
+    private static RecordEdit substitution(Substitute substitute) {
+        if (substitute == null) {
+            throw new PluginConfigurationException(
+                    "substitute must be configured, e.g. substitute: { clearValue: true }");
+        }
+        boolean clearKey = isTrue(substitute.clearKey());
+        boolean clearValue = isTrue(substitute.clearValue());
+        boolean clearHeaders = isTrue(substitute.clearHeaders());
+        if (!clearKey && !clearValue && !clearHeaders) {
+            throw new PluginConfigurationException(
+                    "substitute must set at least one of clearKey, clearValue, clearHeaders to true");
+        }
+        RecordEdit.Builder builder = RecordEdit.builder();
+        if (clearKey) {
+            builder.clearKey();
+        }
+        if (clearValue) {
+            builder.clearValue();
+        }
+        if (clearHeaders) {
+            builder.clearHeaders();
+        }
+        return builder.build();
+    }
+}

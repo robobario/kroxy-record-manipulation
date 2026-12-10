@@ -400,3 +400,72 @@ record of intent, this deviation is worth reconciling there.
 - Deferred on purpose: `onError` policy *application* (P8), KIP-467, the `OnError` decorator plugin, the
   transcode lint/metric (P11), the integration tests against a real proxy (P13). The fold's failure handling
   is deliberately just fail-closed today.
+
+## 6. P8 — the error model end-to-end
+
+Dated 2026-12-10. The terminal error policy is now applied everywhere, produce and fetch/share-fetch.
+
+- **KIP-467 `recordErrors` semantics — the plan said "batch ordinal"; the wire contract says otherwise.**
+  The plan's KIP-467 sketch had `recordErrors[].batchIndex` carry the ordinal of the offending *batch* within
+  the partition (and had `BatchView.batchOrdinal()` introduced for exactly this). Checking the broker
+  (LogValidator: `batch.asScala.view.zipWithIndex`, KAFKA-8729, KIP-467 itself) shows `batch_index` is the
+  **position of the offending record within its batch** (0-based, wire order); kroxylicious-record-validation does
+  a third thing (the record's index across the whole partition's MemoryRecords). Asked the user; decision:
+  **KIP-467 wire semantics** (position of the record within its batch). `FoldFailureException` now carries
+  `recordIndexInBatch`, computed on the failure path only by walking `batch.records()` matching the record by
+  offset (offsets strictly increase within a batch; falls back to the offset delta, clamped to ≥ 0, for the
+  unreachable not-found case). `BatchView.batchOrdinal()` stays (it is used for diagnostics/journaling); it is
+  just no longer the KIP-467 value. The plan text in `plan-manipulation.md` (§3.1, §4.4, P2 note, P8) was
+  adjusted accordingly.
+- **`CompletionException` wrapping caught by the tests, fixed at the boundary.** The first cut of the partition
+  outcome handling forgot the unwrap the old `stepFailureOf` had — `.handle()` receives failures wrapped in
+  `CompletionException`, so `instanceof FoldFailureException` never matched and *every* failed partition collapsed
+  to `fail`. Now unwrapped once at the `.handle()` boundary (also unwraps `ExecutionException`).
+- **Terminal policy applied at the fold boundary.** A failure that survives every step is attributed (step index
+  → owning manipulation's `onError`, falling back to the filter-wide default — thread through `Init` as
+  `defaultErrorPolicy`, 3-arg ctor defaults to `fail`). `passthrough` emits the record *untouched* (discards
+  partial edits; keeps the pristine splice path), `drop` excises it (fetch only — produce drops are refused at
+  the fold boundary too, as they are at startup), both logged (WARN) and counted with policy=passthrough/drop.
+  `fail` and `respond` propagate exceptionally (nothing partial). Absorptions (passthrough/drop) are reported to
+  a `RecordFold.FailureReporter` callback the filter supplies; `fail`/`respond` are counted/logged at the
+  partition level.
+- **Produce `respond` = KIP-467.** Request not forwarded; *every* topic-partition in the request is answered
+  (mirrors kroxylicious-record-validation wholesale invalidation): guilty permanent failure → `INVALID_RECORD`
+  + one `recordErrors` entry (`batchIndex` = position of the offending record within its batch; `batchIndexErrorMessage`
+  = the attribution-laden message naming the step and plugin) + partition `errorMessage`; guilty dependency
+  failure → `UNKNOWN_SERVER_ERROR`, no `recordErrors`; non-guilty partitions → `INVALID_RECORD` when any
+  permanent failure exists in the request (fail-closed: the client must not treat its data as written), else
+  `UNKNOWN_SERVER_ERROR` (pure dependency rejection stays fully retriable). Topic identification mechanism of the
+  request is preserved per topic (name, topicId, or both). `recordErrors` is set unconditionally; pre-v8 schemas
+  lack the field so it is silently absent from the wire on older versions.
+- **Fetch/share-fetch `respond`.** Failed partitions rewritten in place: `records=null` + `errorCode` per failure
+  category (permanent → `INVALID_RECORD`, dependency → `UNKNOWN_SERVER_ERROR`). Siblings — and unmatched
+  partitions — deliver normally.
+- **Any partition failing with `fail` fails the whole message** (produce request *or* fetch/share-fetch response),
+  even if other partitions fail with `respond`/`passthrough`. Nothing is written back and nothing is forwarded in
+  that case; the connection is closed by the proxy.
+- **Failures unattributable to a step** (plugin returned null stage, an engine/encoder failure such as the
+  legacy-batch fail-closed) always fail the message, regardless of any configured policy. Only step-attributed
+  failures get the configured `onError` treatment.
+- **Write-back discipline.** Transformed records are only written back into the message once the whole message's
+  fate is known: on the produce path with any failure, nothing is written back (the request is either failed or
+  short-circuited); on the forward path only successful partitions are written back; on fetch/share-fetch `respond`,
+  sibling partitions are written back and forwarded, failed partitions are error-coded in place.
+- **Fold attribution is exact.** All fold-path failures (a step throwing, a null stage/outcome, an `Error`, a
+  produce-side drop attempt) are step-attributed to the failing step's manipulation's policy. Verified by tests
+  across the policy × direction matrix (produce/fetch/share-fetch × fail/respond/passthrough/drop).
+- **`OnError` (the decorator plugin, `manipulation-plugins`, ServiceLoader-registered).** Absorbs a matching
+  failure with a configured substitution edit, per record, mid-pipeline: `on: permanent` (default) | `any`;
+  `substitute: { clearKey: true, clearValue: true, clearHeaders: true }` with at least one required (else
+  startup fails). Downstream steps see the substituted record; the failure never reaches the terminal policy.
+  Non-matching failures pass through unchanged. Wired through `@Plugin` +
+  `META-INF/services/io.github.tombentley.kroxylicious.manipulation.spi.RecordTransformService`.
+- **`manipulation.errors{policy,category}`** is counted exactly once per failed record — at the partition level
+  for `fail`/`respond` (policy of the failing step's manipulation, or `fail` when unattributable; category from
+  the exception, `permanent` when unattributable) and at the fold boundary for `passthrough`/`drop` (policy and
+  category from the absorbed failure). "Counted and logged" on passthrough is asserted in tests.
+- **Deferred / known edges.** recordErrors names one offending record per partition attempt (the engine
+  fail-fasts the first failing record; there is no batch-level multi-error accounting in this design). The
+  KIP-467 response sets no `throttleTimeMs` and leaves `currentLeader` at defaults — mirroring
+  record-validation's short-circuit shape. Adsorption bookkeeping (first absorber wins, downstream sees the
+  substitute) is covered by fold tests and filter-harness tests.

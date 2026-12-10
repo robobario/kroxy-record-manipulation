@@ -28,6 +28,7 @@ import io.kroxylicious.kafka.common.message.ProduceRequestData;
 import io.kroxylicious.kafka.common.message.RequestHeaderData;
 import io.kroxylicious.kafka.common.message.ResponseHeaderData;
 import io.kroxylicious.kafka.common.message.ShareFetchResponseData;
+import io.kroxylicious.kafka.common.protocol.Errors;
 import io.kroxylicious.kafka.common.record.internal.BaseRecords;
 import io.kroxylicious.kafka.common.record.internal.CompressionType;
 import io.kroxylicious.kafka.common.record.internal.MemoryRecords;
@@ -48,6 +49,7 @@ import io.github.tombentley.kroxylicious.manipulation.records.RecordFrames;
 import io.github.tombentley.kroxylicious.manipulation.records.RecordTransform;
 import io.github.tombentley.kroxylicious.manipulation.records.TransformOptions;
 import io.github.tombentley.kroxylicious.manipulation.spi.StepFailure;
+import io.github.tombentley.kroxylicious.manipulation.spi.TransformException;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
 
@@ -68,8 +70,24 @@ import static org.slf4j.LoggerFactory.getLogger;
  *   <li>control batches are always copied through verbatim;</li>
  *   <li>a manipulation with no batch edit and no steps is an all-keep manipulation: matched records pass
  *       through byte-for-byte;</li>
- *   <li>record-axis steps run as an ordered fold per record; a step that fails fails the whole partition
- *       (nothing partial is emitted), attributed to the failing step (pipeline index + plugin name);</li>
+ * </ul>
+ *
+ * <p>Failure handling — the {@code onError} policy in effect for the failing manipulation:</p>
+ * <ul>
+ *   <li>{@code fail} (the default): the whole message fails and nothing is forwarded or written back; the
+ *       connection is closed by the proxy; nothing partial is emitted;</li>
+ *   <li>{@code respond}: the broker never sees the produce request — every partition of it is answered with an
+ *       error (KIP-467). On fetch/share-fetch responses, each failed partition is rewritten with no records and
+ *       an error code; sibling partitions deliver normally;</li>
+ *   <li>{@code passthrough}: the record is forwarded untouched (the failure is logged and counted);</li>
+ *   <li>{@code drop} (fetch direction only): the record is excised (the failure is logged and counted);</li>
+ *   <li>a failure unattributable to a step (a plugin bug, an engine failure) always fails the message, whatever
+ *       the configured policies are;</li>
+ *   <li>if any partition of a produce request fails with {@code fail}, the whole request fails even if other
+ *       partitions would have been answered per another policy;</li>
+ *   <li>record-axis steps run as an ordered fold per record; a step's record is attributed to the failing step
+ *       (pipeline index + plugin name), and every failure is logged and counted
+ *       ({@code manipulation.errors{policy,category}}).</li>
  * </ul>
  */
 public final class RecordManipulationFilter implements
@@ -78,6 +96,9 @@ public final class RecordManipulationFilter implements
         ShareFetchResponseFilter {
 
     private static final Logger LOGGER = getLogger(RecordManipulationFilter.class);
+
+    /** The lowercase category label used for dependency failures (shared with the KIP-467 builder). */
+    static final String DEPENDENCY_CATEGORY = TransformException.Category.DEPENDENCY.name().toLowerCase(Locale.ROOT);
 
     private final Init init;
 
@@ -128,7 +149,11 @@ public final class RecordManipulationFilter implements
                         // error/empty partitions carry no records; never inspect them
                         continue;
                     }
-                    workItems.add(new PartitionWorkItem(topicName, records, matching, partitionData::setRecords));
+                    workItems.add(new PartitionWorkItem(topicName, partitionData.index(), records, matching,
+                            partitionData::setRecords,
+                            // the produce path never error-codes partitions; a failure short-circuits the whole request
+                            errorCode -> {
+                            }));
                 }
             }
             if (workItems.isEmpty()) {
@@ -141,8 +166,24 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("topics", () -> topicNames(request, topicNameMapping))
                     .addKeyValue("workItems", workItems.size())
                     .log("ProduceRequest may require manipulation");
-            return doWork(workItems, context::createByteBufferOutputStream, clusterName, Direction.INTO_CLUSTER)
-                    .thenCompose(ignored -> context.forwardRequest(header, request));
+            ErrorPolicy defaultPolicy = init.defaultErrorPolicy();
+            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.INTO_CLUSTER)
+                    .thenCompose(outcomes -> {
+                        List<PartitionOutcome> failures = failuresOf(outcomes);
+                        if (failures.isEmpty()) {
+                            writeBackAll(outcomes);
+                            return context.forwardRequest(header, request);
+                        }
+                        if (failures.stream().anyMatch(failure -> failsWholeMessage(failure, defaultPolicy))) {
+                            // something in this request must fail it: nothing is written back and nothing is forwarded
+                            return CompletableFuture.failedFuture(failures.getFirst().error());
+                        }
+                        // every failure is respond-policy: the broker never sees this request (KIP-467)
+                        return context.requestFilterResultBuilder()
+                                .shortCircuitResponse(ProduceShortCircuit.build(request, failures,
+                                        topic -> mappedName(topic.name(), topic.topicId(), topicNameMapping)))
+                                .completed();
+                    });
         });
     }
 
@@ -177,7 +218,12 @@ public final class RecordManipulationFilter implements
                         // partitions carrying an error carry no records; never inspect them
                         continue;
                     }
-                    workItems.add(new PartitionWorkItem(topicName, records, matching, partitionData::setRecords));
+                    workItems.add(new PartitionWorkItem(topicName, partitionData.partitionIndex(), records, matching,
+                            partitionData::setRecords,
+                            errorCode -> {
+                                partitionData.setRecords(null);
+                                partitionData.setErrorCode(errorCode);
+                            }));
                 }
             }
             if (workItems.isEmpty()) {
@@ -190,8 +236,8 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("topics", () -> topicNames(response, topicNameMapping))
                     .addKeyValue("workItems", workItems.size())
                     .log("FetchResponse may require manipulation");
-            return doWork(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
-                    .thenCompose(ignored -> context.forwardResponse(header, response));
+            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
+                    .thenCompose(outcomes -> finishFetchResponse(outcomes, context, header, response));
         });
     }
 
@@ -226,7 +272,12 @@ public final class RecordManipulationFilter implements
                         // partitions carrying an error carry no records; never inspect them
                         continue;
                     }
-                    workItems.add(new PartitionWorkItem(topicName, records, matching, partitionData::setRecords));
+                    workItems.add(new PartitionWorkItem(topicName, partitionData.partitionIndex(), records, matching,
+                            partitionData::setRecords,
+                            errorCode -> {
+                                partitionData.setRecords(null);
+                                partitionData.setErrorCode(errorCode);
+                            }));
                 }
             }
             if (workItems.isEmpty()) {
@@ -239,55 +290,169 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("topics", () -> topicNames(response, topicNameMapping))
                     .addKeyValue("workItems", workItems.size())
                     .log("ShareFetchResponse may require manipulation");
-            return doWork(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
-                    .thenCompose(ignored -> context.forwardResponse(header, response));
+            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
+                    .thenCompose(outcomes -> finishShareFetchResponse(outcomes, context, header, response));
         });
     }
 
     /**
-     * Transforms each work item's records, writing the transformed records back into the message. Completes
-     * exceptionally if any partition fails; the caller then fails the whole message rather than forward
-     * anything partial.
+     * Applies the failure outcomes of a fetch response's partitions: a partition whose failure fails the whole
+     * message fails the response (nothing is forwarded); otherwise every respond-policy failure error-codes its
+     * partition in place, siblings deliver, and the response is forwarded.
      */
-    private CompletionStage<Void> doWork(List<PartitionWorkItem> workItems,
-                                         IntFunction<ByteBufferOutputStream> bufferFactory,
-                                         String clusterName,
-                                         Direction direction) {
-        Counter recordsMeter = ManipulationMetrics.recordsCounter(clusterName, direction.name());
-        List<CompletableFuture<Void>> partitions = new ArrayList<>(workItems.size());
+    private CompletionStage<ResponseFilterResult> finishFetchResponse(List<PartitionOutcome> outcomes,
+                                                                      FilterContext context,
+                                                                      ResponseHeaderData header,
+                                                                      FetchResponseData response) {
+        return finishFetchStyleResponse(outcomes, () -> context.forwardResponse(header, response),
+                () -> CompletableFuture.failedFuture(failuresOf(outcomes).getFirst().error()));
+    }
+
+    /**
+     * Applies the failure outcomes of a share-fetch response's partitions; see {@link #finishFetchResponse}.
+     */
+    private CompletionStage<ResponseFilterResult> finishShareFetchResponse(List<PartitionOutcome> outcomes,
+                                                                           FilterContext context,
+                                                                           ResponseHeaderData header,
+                                                                           ShareFetchResponseData response) {
+        return finishFetchStyleResponse(outcomes, () -> context.forwardResponse(header, response),
+                () -> CompletableFuture.failedFuture(failuresOf(outcomes).getFirst().error()));
+    }
+
+    private CompletionStage<ResponseFilterResult> finishFetchStyleResponse(List<PartitionOutcome> outcomes,
+                                                                           java.util.function.Supplier<CompletionStage<ResponseFilterResult>> forward,
+                                                                           java.util.function.Supplier<CompletionStage<ResponseFilterResult>> failMessage) {
+        ErrorPolicy defaultPolicy = init.defaultErrorPolicy();
+        List<PartitionOutcome> failures = failuresOf(outcomes);
+        if (failures.isEmpty()) {
+            writeBackAll(outcomes);
+            return forward.get();
+        }
+        if (failures.stream().anyMatch(failure -> failsWholeMessage(failure, defaultPolicy))) {
+            // something in this response must fail it: nothing is written back and nothing is forwarded
+            return failMessage.get();
+        }
+        // every failure is respond-policy: error-code the guilty partitions; siblings deliver normally
+        for (PartitionOutcome failure : failures) {
+            failure.item().failPartition().accept(errorCodeFor(categoryOf(failure)));
+        }
+        writeBackAll(outcomes);
+        return forward.get();
+    }
+
+    /**
+     * Transforms each work item's records. Every partition completes — with its transformed records, or with
+     * the error the transform failed with; a partition never completes exceptionally, so the returned list
+     * covers every work item. Successful partitions are not written back here; the caller decides once the
+     * policy for the whole message is known.
+     */
+    private CompletionStage<List<PartitionOutcome>> transformPartitions(List<PartitionWorkItem> workItems,
+                                                                        IntFunction<ByteBufferOutputStream> bufferFactory,
+                                                                        String clusterName,
+                                                                        Direction direction) {
+        ErrorPolicy defaultPolicy = init.defaultErrorPolicy();
+        List<CompletableFuture<PartitionOutcome>> partitions = new ArrayList<>(workItems.size());
         for (PartitionWorkItem workItem : workItems) {
             ByteBufferOutputStream out = bufferFactory.apply(Math.max(workItem.records().sizeInBytes(), 1));
             BatchTransform batchTransform = batchTransformFor(workItem.manipulations());
-            RecordTransform recordTransform = recordTransformFor(workItem, direction, options.executor(), recordsMeter);
-            ErrorPolicy terminalPolicy = workItem.manipulations().getLast().errorPolicy();
-            CompletableFuture<Void> partition = CompletableFuture.<MemoryRecords> completedFuture(null)
+            RecordTransform recordTransform = recordTransformFor(workItem, direction, options.executor(),
+                    ManipulationMetrics.recordsCounter(clusterName, direction.name()), clusterName);
+            CompletableFuture<PartitionOutcome> partition = CompletableFuture
+                    .<MemoryRecords> completedFuture(null)
                     // the async terminal must be invoked on the assembly executor
                     .thenComposeAsync(ignored -> RecordFrames.of(workItem.records())
                             .applyAsync(batchTransform, recordTransform, out, options), options.executor())
-                    .whenComplete((result, throwable) -> {
-                        if (throwable != null) {
-                            StepFailure failure = stepFailureOf(throwable);
-                            ErrorPolicy policy = failure != null
-                                    ? policyFor(workItem, failure.stepIndex(), terminalPolicy)
-                                    : terminalPolicy;
-                            String category = failure != null
-                                    ? failure.cause().category().name().toLowerCase(Locale.ROOT)
-                                    : "permanent";
-                            ManipulationMetrics.errorsCounter(clusterName, direction.name(), policy.policy().wire(), category)
-                                    .increment();
-                            LOGGER.atWarn()
-                                    .addKeyValue("topic", workItem.topicName())
-                                    .addKeyValue("direction", direction.name())
-                                    .addKeyValue("stepIndex", failure != null ? failure.stepIndex() : null)
-                                    .addKeyValue("plugin", failure != null ? failure.pluginName() : null)
-                                    .log("Manipulation failed; failing the message");
+                    .handle((records, error) -> {
+                        if (error == null) {
+                            return new PartitionOutcome(workItem, records);
                         }
+                        PartitionOutcome failure = new PartitionOutcome(workItem, unwrapCompletion(error));
+                        reportFailure(clusterName, direction, failure, defaultPolicy);
+                        return failure;
                     })
-                    .thenAccept(workItem.writeBack())
                     .toCompletableFuture();
             partitions.add(partition);
         }
-        return CompletableFuture.allOf(partitions.toArray(new CompletableFuture[0]));
+        return CompletableFuture.allOf(partitions.toArray(new CompletableFuture[0]))
+                .thenApply(ignored -> partitions.stream().map(CompletableFuture::join).toList());
+    }
+
+    private void reportFailure(String clusterName, Direction direction, PartitionOutcome failure, ErrorPolicy defaultPolicy) {
+        ErrorPolicy policy = terminalPolicyOf(failure, defaultPolicy);
+        String category = categoryOf(failure);
+        ManipulationMetrics.errorsCounter(clusterName, direction.name(), policy.policy().wire(), category).increment();
+        Throwable error = failure.error();
+        StepFailure stepFailure = error instanceof FoldFailureException fold ? fold.failure() : null;
+        LOGGER.atWarn()
+                .addKeyValue("topic", failure.item().topicName())
+                .addKeyValue("partition", failure.item().partitionIndex())
+                .addKeyValue("direction", direction.name())
+                .addKeyValue("policy", policy.policy().wire())
+                .addKeyValue("category", category)
+                .addKeyValue("stepIndex", stepFailure != null ? stepFailure.stepIndex() : null)
+                .addKeyValue("plugin", stepFailure != null ? stepFailure.pluginName() : null)
+                .setCause(error)
+                .log("Manipulation failed");
+    }
+
+    /**
+     * Unwraps the {@code CompletionException} wrappers the {@code CompletableFuture} machinery adds around
+     * stage failures, so the failure can be interpreted for what it is.
+     */
+    private static Throwable unwrapCompletion(Throwable error) {
+        Throwable t = error;
+        while ((t instanceof java.util.concurrent.CompletionException || t instanceof java.util.concurrent.ExecutionException)
+                && t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t;
+    }
+
+    private static List<PartitionOutcome> failuresOf(List<PartitionOutcome> outcomes) {
+        return outcomes.stream().filter(PartitionOutcome::failed).toList();
+    }
+
+    private static void writeBackAll(List<PartitionOutcome> outcomes) {
+        for (PartitionOutcome outcome : outcomes) {
+            if (!outcome.failed()) {
+                outcome.item().writeBack().accept(outcome.records());
+            }
+        }
+    }
+
+    /**
+     * {@return the category label of a failure: {@code permanent} or {@code dependency}}
+     */
+    static String categoryOf(PartitionOutcome outcome) {
+        Throwable error = outcome.error();
+        if (error instanceof FoldFailureException fold) {
+            return fold.failure().cause().category().name().toLowerCase(Locale.ROOT);
+        }
+        return "permanent";
+    }
+
+    private static ErrorPolicy terminalPolicyOf(PartitionOutcome outcome, ErrorPolicy defaultPolicy) {
+        Throwable error = outcome.error();
+        if (error instanceof FoldFailureException fold) {
+            List<ConfiguredStep> pipeline = pipelineOf(outcome.item());
+            return RecordFold.policyOf(pipeline, fold.failure(), defaultPolicy);
+        }
+        // a failure unattributable to a step (a plugin bug, an engine failure) always fails the message
+        return ErrorPolicy.fail();
+    }
+
+    private static boolean failsWholeMessage(PartitionOutcome outcome, ErrorPolicy defaultPolicy) {
+        return terminalPolicyOf(outcome, defaultPolicy).policy() == ErrorPolicy.Policy.FAIL;
+    }
+
+    private static short errorCodeFor(String category) {
+        return DEPENDENCY_CATEGORY.equals(category) ? Errors.UNKNOWN_SERVER_ERROR.code() : Errors.INVALID_RECORD.code();
+    }
+
+    private static List<ConfiguredStep> pipelineOf(PartitionWorkItem workItem) {
+        return workItem.manipulations().stream()
+                .flatMap(manipulation -> manipulation.steps().stream())
+                .toList();
     }
 
     private List<CompiledManipulation> matchingManipulations(Direction direction, String topicName, Identity subject) {
@@ -337,36 +502,38 @@ public final class RecordManipulationFilter implements
      * The record axis: the ordered fold of the configured steps of every matching manipulation, run inside one
      * engine transform per record (one engine window slot per record, sequential steps per record).
      */
-    private static RecordTransform recordTransformFor(PartitionWorkItem workItem,
-                                                      Direction direction,
-                                                      Executor executor,
-                                                      Counter recordsMeter) {
-        List<ConfiguredStep> pipeline = workItem.manipulations().stream()
-                .flatMap(manipulation -> manipulation.steps().stream())
-                .toList();
-        return RecordFold.create(pipeline, direction, executor, recordsMeter);
+    private RecordTransform recordTransformFor(PartitionWorkItem workItem,
+                                               Direction direction,
+                                               Executor executor,
+                                               Counter recordsMeter,
+                                               String clusterName) {
+        List<ConfiguredStep> pipeline = pipelineOf(workItem);
+        ErrorPolicy defaultPolicy = init.defaultErrorPolicy();
+        String topicName = workItem.topicName();
+        int partitionIndex = workItem.partitionIndex();
+        RecordFold.FailureReporter reporter = (failure, policy) -> {
+            String category = failure.cause().category().name().toLowerCase(Locale.ROOT);
+            ManipulationMetrics.errorsCounter(clusterName, direction.name(), policy.policy().wire(), category).increment();
+            LOGGER.atWarn()
+                    .addKeyValue("topic", topicName)
+                    .addKeyValue("partition", partitionIndex)
+                    .addKeyValue("direction", direction.name())
+                    .addKeyValue("policy", policy.policy().wire())
+                    .addKeyValue("category", category)
+                    .addKeyValue("stepIndex", failure.stepIndex())
+                    .addKeyValue("plugin", failure.pluginName())
+                    .log("Manipulation failed; the configured onError policy was applied to the record");
+        };
+        return RecordFold.create(pipeline, direction, executor, recordsMeter, defaultPolicy, reporter);
     }
 
-    private static @Nullable StepFailure stepFailureOf(Throwable throwable) {
-        // the engine and the fold wrap failures in completion exceptions; walk the cause chain, with a cap in
-        // case a plugin wired a cycle into its cause chain
-        Throwable t = throwable;
-        for (int depth = 0; t != null && depth < 50; depth++, t = t.getCause()) {
-            if (t instanceof FoldFailureException fold) {
-                return fold.failure();
-            }
+    private static @Nullable String mappedName(@Nullable String name,
+                                               @Nullable Uuid topicId,
+                                               TopicNameMapping topicNameMapping) {
+        if (!isNameAbsent(name)) {
+            return name;
         }
-        return null;
-    }
-
-    private static ErrorPolicy policyFor(PartitionWorkItem workItem, int stepIndex, ErrorPolicy fallback) {
-        List<ConfiguredStep> pipeline = workItem.manipulations().stream()
-                .flatMap(manipulation -> manipulation.steps().stream())
-                .toList();
-        if (stepIndex >= 0 && stepIndex < pipeline.size()) {
-            return pipeline.get(stepIndex).errorPolicy();
-        }
-        return fallback;
+        return topicId == null ? null : topicNameMapping.topicNames().get(topicId);
     }
 
     private CompletionStage<TopicNameMapping> topicNames(FilterContext context, List<Uuid> idsToResolve) {
@@ -381,11 +548,8 @@ public final class RecordManipulationFilter implements
                                            TopicNameMapping topicNameMapping,
                                            Direction direction,
                                            String clusterName) {
-        if (!isNameAbsent(name)) {
-            return name;
-        }
-        String resolved = topicId == null ? null : topicNameMapping.topicNames().get(topicId);
-        if (resolved == null) {
+        String resolved = mappedName(name, topicId, topicNameMapping);
+        if (resolved == null && idsToResolveNeeded(name, topicId)) {
             // Unresolvable: match no manipulation. Never touch the record; count it and move on.
             ManipulationMetrics.nameMappingFailuresCounter(clusterName, direction.name()).increment();
             LOGGER.atWarn()
@@ -394,6 +558,11 @@ public final class RecordManipulationFilter implements
                     .log("Could not resolve topic name for topic id; the topic will be left untouched");
         }
         return resolved;
+    }
+
+    private static boolean idsToResolveNeeded(@Nullable String name, @Nullable Uuid topicId) {
+        // only report when there was something to resolve (a name-less topic with a real id)
+        return isNameAbsent(name) && isResolvableId(topicId);
     }
 
     private static boolean isNameAbsent(@Nullable String name) {
@@ -423,10 +592,7 @@ public final class RecordManipulationFilter implements
     }
 
     private static String topicNameOrId(@Nullable String name, @Nullable Uuid topicId, TopicNameMapping topicNameMapping) {
-        if (!isNameAbsent(name)) {
-            return name;
-        }
-        String resolved = topicId == null ? null : topicNameMapping.topicNames().get(topicId);
+        String resolved = mappedName(name, topicId, topicNameMapping);
         return resolved != null ? resolved : String.valueOf(topicId);
     }
 }

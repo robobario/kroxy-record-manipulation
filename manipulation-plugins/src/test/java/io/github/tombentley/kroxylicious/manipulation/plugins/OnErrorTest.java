@@ -1,0 +1,319 @@
+/*
+ * Copyright Record Manipulation Contributors.
+ *
+ * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package io.github.tombentley.kroxylicious.manipulation.plugins;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CompletionStage;
+
+import org.junit.jupiter.api.Test;
+
+import io.kroxylicious.kafka.common.header.Header;
+import io.kroxylicious.kafka.common.header.internals.RecordHeader;
+import io.kroxylicious.kafka.common.record.TimestampType;
+import io.kroxylicious.kafka.common.record.internal.CompressionType;
+import io.kroxylicious.proxy.plugin.PluginConfigurationException;
+
+import io.github.tombentley.kroxylicious.manipulation.records.BatchView;
+import io.github.tombentley.kroxylicious.manipulation.records.RecordEdit;
+import io.github.tombentley.kroxylicious.manipulation.records.RecordView;
+import io.github.tombentley.kroxylicious.manipulation.records.ResolvedRecord;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransform;
+import io.github.tombentley.kroxylicious.manipulation.spi.StageInput;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepEdit;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepFailure;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepOutcome;
+import io.github.tombentley.kroxylicious.manipulation.spi.TransformException;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The OnError decorator: configuration validation, and which failures are absorbed with which substitutions.
+ */
+class OnErrorTest {
+
+    private static final BatchView BATCH = new BatchView() {
+        @Override
+        public long baseOffset() {
+            return 0;
+        }
+
+        @Override
+        public long lastOffset() {
+            return 0;
+        }
+
+        @Override
+        public byte magic() {
+            return 2;
+        }
+
+        @Override
+        public long maxTimestamp() {
+            return 0;
+        }
+
+        @Override
+        public TimestampType timestampType() {
+            return TimestampType.CREATE_TIME;
+        }
+
+        @Override
+        public CompressionType compression() {
+            return CompressionType.NONE;
+        }
+
+        @Override
+        public long producerId() {
+            return -1;
+        }
+
+        @Override
+        public short producerEpoch() {
+            return -1;
+        }
+
+        @Override
+        public int baseSequence() {
+            return -1;
+        }
+
+        @Override
+        public int partitionLeaderEpoch() {
+            return -1;
+        }
+
+        @Override
+        public boolean isTransactional() {
+            return false;
+        }
+
+        @Override
+        public int batchOrdinal() {
+            return 0;
+        }
+
+        @Override
+        public boolean isControlBatch() {
+            return false;
+        }
+
+        @Override
+        public int numRecords() {
+            return 1;
+        }
+
+        @Override
+        public Iterable<RecordView> records() {
+            return List.of(RECORD);
+        }
+    };
+
+    private static final RecordView RECORD = new RecordView() {
+        @Override
+        public long offset() {
+            return 1L;
+        }
+
+        @Override
+        public long timestamp() {
+            return 42L;
+        }
+
+        @Override
+        public int sequence() {
+            return -1;
+        }
+
+        @Override
+        public boolean hasKey() {
+            return true;
+        }
+
+        @Override
+        public ByteBuffer key() {
+            return ByteBuffer.wrap("k".getBytes(StandardCharsets.UTF_8)).asReadOnlyBuffer();
+        }
+
+        @Override
+        public boolean hasValue() {
+            return true;
+        }
+
+        @Override
+        public ByteBuffer value() {
+            return ByteBuffer.wrap("v".getBytes(StandardCharsets.UTF_8)).asReadOnlyBuffer();
+        }
+
+        @Override
+        public Header[] headers() {
+            return new Header[]{ new RecordHeader("h", "x".getBytes(StandardCharsets.UTF_8)) };
+        }
+
+        @Override
+        public int sizeInBytes() {
+            return 16;
+        }
+    };
+
+    private static StageInput input(StepOutcome pending) {
+        return new StageInput() {
+            @Override
+            public BatchView batch() {
+                return BATCH;
+            }
+
+            @Override
+            public RecordView original() {
+                return RECORD;
+            }
+
+            @Override
+            public StepOutcome pending() {
+                return pending;
+            }
+
+            @Override
+            public ResolvedRecord resolved() {
+                if (!(pending instanceof StepEdit edit)) {
+                    throw new IllegalStateException("no resolved form for a failure");
+                }
+                return edit.edit().resolve(RECORD);
+            }
+        };
+    }
+
+    private static StepFailure permanent() {
+        return new StepFailure(TransformException.permanent("boom"), 3, "failing-step");
+    }
+
+    private static StepFailure dependency() {
+        return new StepFailure(TransformException.dependency("registry down"), 3, "failing-step");
+    }
+
+    private static RecordTransform configure(String on, OnError.Substitute substitute) {
+        return new OnError().configure(new OnError.Config(on, substitute), null);
+    }
+
+    private static StepOutcome join(CompletionStage<StepOutcome> stage) {
+        return stage.toCompletableFuture().join();
+    }
+
+    // --- configuration ---
+
+    @Test
+    void defaultsToPermanentWhenOnIsAbsent() {
+        RecordTransform transform = configure(null, new OnError.Substitute(null, true, null));
+
+        StepOutcome absorbed = join(transform.transform(input(permanent())));
+
+        assertThat(absorbed).isInstanceOf(StepEdit.class);
+    }
+
+    @Test
+    void parsesOnCaseInsensitively() {
+        assertThat(join(configure("PERMANENT", new OnError.Substitute(true, null, null)).transform(input(permanent()))))
+                .isInstanceOf(StepEdit.class);
+        assertThat(join(configure("Any", new OnError.Substitute(true, null, null)).transform(input(dependency()))))
+                .isInstanceOf(StepEdit.class);
+    }
+
+    @Test
+    void rejectsUnknownOn() {
+        assertThatThrownBy(() -> configure("explode", new OnError.Substitute(true, null, null)))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("on must be 'permanent' or 'any'");
+    }
+
+    @Test
+    void rejectsMissingSubstitute() {
+        assertThatThrownBy(() -> configure("permanent", null))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("substitute must be configured");
+    }
+
+    @Test
+    void rejectsSubstituteWithNoClearSet() {
+        assertThatThrownBy(() -> configure("permanent", new OnError.Substitute(false, false, false)))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("at least one of clearKey, clearValue, clearHeaders");
+        assertThatThrownBy(() -> configure("permanent", new OnError.Substitute(null, null, null)))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("at least one of clearKey, clearValue, clearHeaders");
+    }
+
+    // --- absorption semantics ---
+
+    @Test
+    void pendingEditPassesThroughAsKeep() {
+        StepEdit pending = new StepEdit(RecordEdit.value(ByteBuffer.wrap("other".getBytes(StandardCharsets.UTF_8))));
+
+        StepOutcome out = join(configure(null, new OnError.Substitute(true, true, true)).transform(input(pending)));
+
+        assertThat(out).isInstanceOf(StepEdit.class);
+        assertThat(((StepEdit) out).edit().isKeep()).isTrue();
+    }
+
+    @Test
+    void permanentFailureAbsorbedByDefault() {
+        StepOutcome out = join(configure(null, new OnError.Substitute(null, true, null)).transform(input(permanent())));
+
+        assertThat(out).isInstanceOf(StepEdit.class);
+        ResolvedRecord resolved = ((StepEdit) out).edit().resolve(RECORD);
+        assertThat(resolved.value()).isNull();
+        assertThat(resolved.key()).isNotNull();
+        assertThat(resolved.headers()).hasSize(1);
+    }
+
+    @Test
+    void dependencyFailurePassesThroughWhenOnIsPermanent() {
+        StepFailure pending = dependency();
+
+        StepOutcome out = join(configure("permanent", new OnError.Substitute(null, true, null)).transform(input(pending)));
+
+        assertThat(out).isSameAs(pending);
+    }
+
+    @Test
+    void dependencyFailureAbsorbedWhenOnIsAny() {
+        StepOutcome out = join(configure("any", new OnError.Substitute(null, true, null)).transform(input(dependency())));
+
+        assertThat(out).isInstanceOf(StepEdit.class);
+    }
+
+    @Test
+    void clearKeyClearsOnlyTheKey() {
+        StepOutcome out = join(configure(null, new OnError.Substitute(true, null, null)).transform(input(permanent())));
+
+        ResolvedRecord resolved = ((StepEdit) out).edit().resolve(RECORD);
+        assertThat(resolved.key()).isNull();
+        assertThat(resolved.value()).isNotNull();
+        assertThat(resolved.headers()).hasSize(1);
+    }
+
+    @Test
+    void clearHeadersClearsOnlyTheHeaders() {
+        StepOutcome out = join(configure(null, new OnError.Substitute(null, null, true)).transform(input(permanent())));
+
+        ResolvedRecord resolved = ((StepEdit) out).edit().resolve(RECORD);
+        assertThat(resolved.key()).isNotNull();
+        assertThat(resolved.value()).isNotNull();
+        assertThat(resolved.headers()).isEmpty();
+    }
+
+    @Test
+    void multipleClearsCompose() {
+        StepOutcome out = join(configure(null, new OnError.Substitute(true, true, true)).transform(input(permanent())));
+
+        ResolvedRecord resolved = ((StepEdit) out).edit().resolve(RECORD);
+        assertThat(resolved.key()).isNull();
+        assertThat(resolved.value()).isNull();
+        assertThat(resolved.headers()).isEmpty();
+    }
+}

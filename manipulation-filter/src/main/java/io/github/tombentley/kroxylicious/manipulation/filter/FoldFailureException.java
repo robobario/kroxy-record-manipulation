@@ -14,16 +14,22 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
  * Carries a surviving {@link StepFailure} out of the fold and into the filter's failure handling. The whole
  * partition transform fails with this exception; nothing partial is emitted. The attribution on the carried
  * failure (step index and plugin name) identifies the step that failed.
+ *
+ * <p>Also carries the position of the failed record within its batch (0-based, in wire order), so a KIP-467
+ * produce error response can name the offending record. Control batches are never transformed and never fail a
+ * record transform.</p>
  */
 @SuppressFBWarnings("SE_BAD_FIELD") // the failure IS the payload of the exception; it is never serialized
 final class FoldFailureException extends RuntimeException {
 
     private final StepFailure failure;
+    private final int recordIndexInBatch;
 
-    FoldFailureException(StepFailure failure) {
+    FoldFailureException(StepFailure failure, int recordIndexInBatch) {
         super("step '" + failure.pluginName() + "' (step " + failure.stepIndex() + ") failed: "
                 + failure.cause().getMessage(), failure.cause());
         this.failure = failure;
+        this.recordIndexInBatch = recordIndexInBatch;
     }
 
     /**
@@ -31,5 +37,12 @@ final class FoldFailureException extends RuntimeException {
      */
     StepFailure failure() {
         return failure;
+    }
+
+    /**
+     * {@return the position of the failed record within its batch, 0-based, in wire order}
+     */
+    int recordIndexInBatch() {
+        return recordIndexInBatch;
     }
 }

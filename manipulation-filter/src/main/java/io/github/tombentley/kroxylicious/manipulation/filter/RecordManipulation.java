@@ -48,7 +48,7 @@ import static org.slf4j.LoggerFactory.getLogger;
 /**
  * The FilterFactory (service) for the {@link RecordManipulationFilter}.
  *
- * <p>Compiles each configured {@link Manipulation} into a {@link CompiledManipulation}: its {@code when}
+ * <p>Compiles each configured {@code Manipulation} into a {@link CompiledManipulation}: its {@code when}
  * matchers (topic matcher, client subject guard) and its {@code then} clause. A manipulation with no batch
  * edit and no steps compiles to an all-keep manipulation: its matched records pass through unchanged,
  * byte-for-byte.</p>
@@ -101,7 +101,7 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
                         errorPolicy,
                         steps));
             }
-            return new Init(compiledManipulations, services, config.windowSize(), stepClosers);
+            return new Init(compiledManipulations, services, config.windowSize(), stepClosers, config.onError());
         }
         catch (RuntimeException e) {
             closeQuietly(stepClosers, "step");

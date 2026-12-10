@@ -16,14 +16,20 @@ import io.kroxylicious.kafka.common.record.internal.MemoryRecords;
  * One partition's records plus the manipulations applicable to it.
  *
  * @param topicName the topic name (already resolved and matched)
+ * @param partitionIndex the partition's index within its topic, as carried by the message
  * @param records the partition's records
  * @param manipulations the manipulations applicable to this topic/direction/subject, in configured order
  * @param writeBack invoked with the transformed records
+ * @param failPartition invoked with an error code when the partition fails and the configured error policy for
+ *                      that failure is {@code respond}; rewrites the partition in place with no records and the
+ *                      given error code. Ignored on the produce path (there the whole request is short-circuited)
  */
 record PartitionWorkItem(String topicName,
+                         int partitionIndex,
                          BaseRecords records,
                          List<CompiledManipulation> manipulations,
-                         Consumer<MemoryRecords> writeBack) {
+                         Consumer<MemoryRecords> writeBack,
+                         Consumer<Short> failPartition) {
 
     PartitionWorkItem {
         manipulations = List.copyOf(manipulations);

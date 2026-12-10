@@ -166,8 +166,8 @@ Changes relative to the investigation code, applied during the port (phase P2/P3
 - **`TransformOptions` javadoc** corrected to state the honest bound (W + decoded batch).
 - **`RecordFrames.of`** type check with a clear message (no silent `ClassCastException`).
 - **Batch ordinal**: `BatchView` exposes the batch's ordinal within the partition's
-  batch iteration (0-based, in wire order). Needed for KIP-467 `recordErrors` (P8) and
-  free to carry from the start.
+  batch iteration (0-based, in wire order). Free to carry from the start; used for
+  diagnostics. It is *not* what KIP-467 `recordErrors` carries — see §4.4 (P8).
 - **Decode-time caps** are added in P9, not in the port itself.
 - The encoder's double decompression (`BatchEncoder.decompressedBlock` `readAllBytes`
   on top of the iterator's already-materialized records) is documented, accounted for by
@@ -388,8 +388,9 @@ byte-identical to what the proxy writes*).
 
    - Produce-side `respond` = KIP-467 / RecordValidationFilter shape: the request is not
      forwarded; all partitions get `INVALID_RECORD`; each guilty partition additionally
-     carries `recordErrors: [{batchIndex, batchIndexErrorMessage}]` naming the offending
-     **record batch ordinal** (available from P2's `BatchView`) plus a partition
+     carries `recordErrors: [{batchIndex, batchIndexErrorMessage}]` naming the position
+     of the offending record **within its batch** (0-based, wire order; the KIP-467 wire
+     semantics — the broker validates with a positional zipWithIndex) plus a partition
      `errorMessage`. Dependency failures instead use `UNKNOWN_SERVER_ERROR` with **no**
      `recordErrors` (retriable, broker never saw the request). `recordErrors` requires
      produce v8+; absent silently on earlier versions.
@@ -583,15 +584,16 @@ batch axis + record pipeline compose (recompress + mask in one pass).
 `onError` policies (`fail` default; `drop` fetch-only; `respond`; `passthrough`),
 always-map YAML, direction validation at startup; `StepFailure` → policy application;
 **KIP-467 produce `respond`**: request not forwarded, all partitions `INVALID_RECORD`,
-guilty partitions carry `recordErrors` (batch ordinal + message) — mirror
+guilty partitions carry `recordErrors` (the position of the offending record within its
+batch + message, the KIP-467 wire semantics) — mirror
 `kroxylicious-record-validation`'s approach via `shortCircuitResponse`; dependency
 failures → `UNKNOWN_SERVER_ERROR`, no `recordErrors`; fetch/share-fetch `respond`:
 failed partitions rewritten `records=null` + `errorCode`, siblings deliver; **`OnError`
 L1 decorator plugin** (`on: permanent|any`, `substitute: {clearValue: true}` etc.) in
 `manipulation-plugins`; `manipulation.errors{policy,category}` metric; WARN log per
 manipulation on passthrough (never silent). *Tests*: full policy × direction matrix;
-KIP-467 response asserted record-by-record in a produce harness (batch ordinal correct
-for multi-batch partitions); dependency→`UNKNOWN_SERVER_ERROR`; absorber precedence
+KIP-467 response asserted record-by-record in a produce harness (record position within
+its batch correct for multi-batch partitions); dependency→`UNKNOWN_SERVER_ERROR`; absorber precedence
 (downstream sees failure; first absorber wins; non-absorbed → terminal policy); fetch
 partition rewrite leaves siblings intact; passthrough counted and logged. The
 `StepFailure`/`TransformException` semantics documented in javadoc are the client

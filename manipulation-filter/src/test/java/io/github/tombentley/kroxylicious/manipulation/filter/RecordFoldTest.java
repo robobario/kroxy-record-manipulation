@@ -68,14 +68,22 @@ class RecordFoldTest {
         return Counter.builder("test.fold.records").register(registry);
     }
 
+    private record Absorbed(StepFailure failure, ErrorPolicy policy) {}
+
     private MemoryRecords run(List<ConfiguredStep> steps, Direction direction, MemoryRecords input) {
+        return run(steps, direction, input, FAIL, (failure, policy) -> {
+        });
+    }
+
+    private MemoryRecords run(List<ConfiguredStep> steps, Direction direction, MemoryRecords input,
+                              ErrorPolicy defaultPolicy, RecordFold.FailureReporter reporter) {
         TransformOptions options = TransformOptions.builder()
                 .executor(INLINE)
                 .windowSize(50)
                 .build();
         ByteBufferOutputStream out = newBuffer();
         CompletionStage<MemoryRecords> stage = RecordFrames.of(input)
-                .applyAsync(BatchTransform.keep(), RecordFold.create(steps, direction, INLINE, recordsMeter()), out, options);
+                .applyAsync(BatchTransform.keep(), RecordFold.create(steps, direction, INLINE, recordsMeter(), defaultPolicy, reporter), out, options);
         try {
             return stage.toCompletableFuture().join();
         }
@@ -351,7 +359,8 @@ class RecordFoldTest {
                 .build();
         ByteBufferOutputStream out = newBuffer();
         CompletionStage<MemoryRecords> stage = RecordFrames.of(oneRecordBatch())
-                .applyAsync(BatchTransform.keep(), RecordFold.create(List.of(latency, after), OUT_OF_CLUSTER, INLINE, recordsMeter()), out, options);
+                .applyAsync(BatchTransform.keep(), RecordFold.create(List.of(latency, after), OUT_OF_CLUSTER, INLINE, recordsMeter(), FAIL, (failure, policy) -> {
+                }), out, options);
 
         // the latency step holds its stage open; the record must not advance to the next step
         assertThat(stage.toCompletableFuture().isDone()).isFalse();
@@ -408,5 +417,115 @@ class RecordFoldTest {
         MemoryRecords out = run(List.of(), OUT_OF_CLUSTER, oneRecordBatch());
 
         assertThat(resolvedValue(out)).isEqualTo("v");
+    }
+
+    // --- terminal error policy application ---
+
+    @Test
+    void survivingFailureWithPassthroughPolicyEmitsTheRecordUntouchedAndReportsIt() {
+        List<Absorbed> absorbed = new java.util.ArrayList<>();
+        var failer = step("failer", input -> {
+            throw TransformException.permanent("boom");
+        }, new ErrorPolicy(ErrorPolicy.Policy.PASSTHROUGH));
+
+        MemoryRecords out = run(List.of(failer), OUT_OF_CLUSTER, oneRecordBatch(), FAIL,
+                (failure, policy) -> absorbed.add(new Absorbed(failure, policy)));
+
+        assertThat(resolvedValue(out)).isEqualTo("v");
+        assertThat(absorbed).hasSize(1);
+        assertThat(absorbed.getFirst().policy().policy()).isEqualTo(ErrorPolicy.Policy.PASSTHROUGH);
+        assertThat(absorbed.getFirst().failure().pluginName()).isEqualTo("failer");
+    }
+
+    @Test
+    void passthroughDiscardsEditsAccumulatedBeforeTheFailure() {
+        List<Absorbed> absorbed = new java.util.ArrayList<>();
+        var editor = step("editor", input -> outcome(edit(setValue("changed"))));
+        var failer = step("failer", input -> {
+            throw TransformException.permanent("boom");
+        }, new ErrorPolicy(ErrorPolicy.Policy.PASSTHROUGH));
+
+        MemoryRecords out = run(List.of(editor, failer), OUT_OF_CLUSTER, oneRecordBatch(), FAIL,
+                (failure, policy) -> absorbed.add(new Absorbed(failure, policy)));
+
+        // the raw record goes out, not the partially-edited one
+        assertThat(resolvedValue(out)).isEqualTo("v");
+        assertThat(absorbed).hasSize(1);
+    }
+
+    @Test
+    void survivingFailureWithDropPolicyExcisesTheRecordAndReportsIt() {
+        List<Absorbed> absorbed = new java.util.ArrayList<>();
+        var failer = step("failer", input -> {
+            throw TransformException.permanent("boom");
+        }, new ErrorPolicy(ErrorPolicy.Policy.DROP));
+
+        MemoryRecords out = run(List.of(failer), OUT_OF_CLUSTER, oneRecordBatch(), FAIL,
+                (failure, policy) -> absorbed.add(new Absorbed(failure, policy)));
+
+        assertThat(recordCount(out)).isZero();
+        assertThat(absorbed).hasSize(1);
+        assertThat(absorbed.getFirst().policy().policy()).isEqualTo(ErrorPolicy.Policy.DROP);
+        assertThat(absorbed.getFirst().failure().pluginName()).isEqualTo("failer");
+    }
+
+    @Test
+    void dropPolicyOnProduceFailsClosedRatherThanDroppingTheRecord() {
+        // a drop policy is rejected at startup for produce; the fold refuses to honour one either
+        List<Absorbed> absorbed = new java.util.ArrayList<>();
+        var failer = step("failer", input -> {
+            throw TransformException.permanent("boom");
+        }, new ErrorPolicy(ErrorPolicy.Policy.DROP));
+
+        assertThatThrownBy(() -> run(List.of(failer), INTO_CLUSTER, oneRecordBatch(), FAIL,
+                (failure, policy) -> absorbed.add(new Absorbed(failure, policy))))
+                .isInstanceOf(FoldFailureException.class);
+        assertThat(absorbed).isEmpty();
+    }
+
+    @Test
+    void respondPolicyPropagatesExceptionally() {
+        var failer = step("failer", input -> {
+            throw TransformException.permanent("boom");
+        }, new ErrorPolicy(ErrorPolicy.Policy.RESPOND));
+
+        assertThatThrownBy(() -> run(List.of(failer), OUT_OF_CLUSTER, oneRecordBatch()))
+                .isInstanceOf(FoldFailureException.class);
+    }
+
+    @Test
+    void recordPositionInBatchTravelsOnTheException() {
+        // the failing record is the *second* record of the *second* batch: well behind both the batch ordinal
+        // and its index across the whole partition's records
+        MemoryRecords input = concat(twoRecordsAt(0L, "keep0", "keep1"), twoRecordsAt(2L, "keep2", "fail-me"));
+        var failer = step("failer", in -> {
+            ByteBuffer value = in.original().value();
+            byte[] bytes = new byte[value.remaining()];
+            value.get(bytes);
+            if ("fail-me".equals(new String(bytes, StandardCharsets.UTF_8))) {
+                throw TransformException.permanent("boom");
+            }
+            return keep();
+        });
+
+        assertThatThrownBy(() -> run(List.of(failer), OUT_OF_CLUSTER, input))
+                .isInstanceOf(FoldFailureException.class)
+                .satisfies(e -> assertThat(((FoldFailureException) e).recordIndexInBatch()).isEqualTo(1));
+    }
+
+    private static MemoryRecords twoRecordsAt(long baseOffset, String value0, String value1) {
+        return MemoryRecords.withRecords(baseOffset, Compression.NONE,
+                new SimpleRecord(100L, ("k" + baseOffset).getBytes(StandardCharsets.UTF_8), value0.getBytes(StandardCharsets.UTF_8)),
+                new SimpleRecord(100L, ("k" + (baseOffset + 1)).getBytes(StandardCharsets.UTF_8), value1.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static MemoryRecords concat(MemoryRecords first, MemoryRecords second) {
+        ByteBuffer a = first.buffer().duplicate();
+        ByteBuffer b = second.buffer().duplicate();
+        ByteBuffer out = ByteBuffer.allocate(a.remaining() + b.remaining());
+        out.put(a);
+        out.put(b);
+        out.flip();
+        return MemoryRecords.readableRecords(out);
     }
 }
