@@ -704,3 +704,28 @@ structurally by hand — balanced `|===`/`----` blocks, anchors resolve). README
   not expose `recordErrors` (per the P13 IT decisions) — the page documents the exception surface only.
 - Decode-cap trips are unattributable engine failures → `fail` semantics even under `onError: passthrough`.
 - Legacy-format (magic < 2) batches with non-keep edits fail the transform (P2 decision); documented.
+
+## 13. Plugin-author guide (P17, 2026-12-10)
+
+Wrote `docs/plugin-author-guide.adoc` (standalone asciidoc; no toolchain in the build, validated
+structurally by hand — balanced `----` blocks, anchors resolve). README's Documentation section links it.
+Facts worth recording for future doc phases:
+
+- Both worked examples (the `StaticHeader` record-scope plugin and the byte-oriented `Shout` payload-scope
+  plugin) were compiled against `target/classes` before landing. That compile caught a real bug in the
+  payload-scope package-info javadoc's minimal example: its lambda parameter `context` shadowed the
+  `configure` method parameter, which is a compile-time error (lambda parameters may not shadow enclosing
+  method parameters). Fixed in this phase (`ctx`); the record-scope package-info example was already
+  well-formed. When touching javadoc examples in future phases, compile them — the P4/P5 "minimal shape"
+  examples were written to illustrate, not to build, and nothing exercised them.
+- The guide deliberately does not restate the contract: it carries orientation + complete worked examples and
+  defers to the package-info javadoc for the normative wording (per the phase definition). Summaries in the
+  guide are kept shallow on purpose; deepening them forks the contract and invites drift.
+- Terminology in the guide follows the binding rules: "record member", "record-scope"/"payload-scope" — no
+  layer shorthand, no plan references; the only bare "field" uses are the terminology disclaimer itself.
+- Codec-authoring section points at `PayloadCodecConformanceTest` (test-jar, `<type>test-jar</type>` test
+  scope) as the mandatory gate; `JsonCodec`/`JsonRemoveProperties` cited as the complete reference examples.
+- Packaging section states the services-file failure mode explicitly (missing `META-INF/services` entry ⇒
+  plugin silently undiscovered) and that plugin jars do not shade the SPI modules.
+- Compatibility section promises additive-only evolution within an SPI major and "nothing is stable until the
+  first release" — deliberately no 0.1.0 commitments while the release is deferred.

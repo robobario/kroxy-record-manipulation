@@ -838,11 +838,27 @@ Decisions made landing the phase:
 - No asciidoc toolchain exists in the build; the page is validated structurally by hand
   (balanced blocks, anchors resolve) until the docs get a toolchain.
 
-**P17 — Plugin-author guide** (`docs/plugin-author-guide.adoc`, asciidoc). The P4/P5
-package-info contracts made prose: record-scope (L1) and payload-scope (L2) concepts,
-lifecycle, threading, error semantics and the zero-marshalling rule; a minimal worked L1
-example and a minimal worked L2 example; the normative contract stays the package-info
-javadoc — the guide points at it, it does not restate or fork it.
+**P17 — Plugin-author guide** (`docs/plugin-author-guide.adoc`, asciidoc). *Landed* — commit `5ac3e82`. The P4/P5
+package-info contracts made prose: record-scope and payload-scope concepts,
+lifecycle, threading, error semantics and the zero-marshalling rule; a minimal worked record-scope
+example and a minimal worked payload-scope example (both compiled against the build before landing);
+the normative contract stays the package-info javadoc — the guide points at it, it does not restate or fork it.
+
+Decisions made landing the phase:
+- Both worked examples were compiled against `target/classes`; that compile caught a real compile error in
+  the payload-scope package-info javadoc's example (lambda parameter `context` shadowed the `configure`
+  method parameter — a compile-time error). Fixed in the same phase; javadoc examples should be compiled
+  when touched, not just eyeballed.
+- The guide points at the package-info javadoc as the normative contract throughout; summaries are kept
+  shallow deliberately so the contract does not fork. No plan references, no layer shorthand; operator-facing
+  terminology only.
+- Covers both scopes (record-scope, payload-scope), the cross-scope bridge (`ApplyTo`), lifecycle, threading,
+  outcomes/fold, error semantics, configuration binding (strict binder, absent `config:` ⇒ null), plugin-name
+  resolution, packaging (services file ⇒ silent undiscovered-plugin failure mode), testing (incl. the
+  `PayloadCodecConformanceTest` kit) and stability expectations — additive-only within an SPI major, nothing
+  stable until the first release.
+- No asciidoc toolchain exists in the build; the page is validated structurally by hand until the docs get
+  a toolchain.
 
 **P18 — SPI compatibility policy + japicmp in CI** (`docs/spi-compatibility.adoc`,
 asciidoc). Semver policy for the three API modules (`manipulation-records`,
