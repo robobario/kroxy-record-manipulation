@@ -247,3 +247,67 @@ record of intent, this deviation is worth reconciling there.
   - `mvn -pl manipulation-payload-spi verify` and `mvn clean verify` (whole reactor) pass; the
     module participates in the api-compat (`japicmp`) check like the other API modules
     (`api.compat.skip=false`).
+
+
+## 9. Filter skeleton status (context for P7+)
+
+- P6 (filter skeleton, selection and passthrough) landed: see git log for `feat(filter): P6`.
+  Production code ~1100 lines incl. javadoc; 74 tests; full reactor `mvn verify` green.
+- **Executor lifecycle fixed relative to the investigation**: `context.filterDispatchExecutor()` throws
+  `IllegalStateException` at `initialize()` time by design (the `FilterChainFactory` uses a context whose
+  `filterDispatchExecutor()` throws — only the per-connection context created for `createFilter()` carries the
+  executor). The investigation called it in `initialize()`, which would have failed startup on a real proxy.
+  Now the executor is captured in `createFilter()`; `Init` carries only manipulations, services and `windowSize`.
+- **KIP-951/KIP-516 name resolution fixed**: produce v13 (KIP-951) and fetch v13 (KIP-516) carry a `topicId`
+  and *no* `name`/`topic` field at all — `name()`/`topic()` return `null`, not `""`, so the investigation's
+  `name().isEmpty()` NPE'd on exactly the versions it was meant to handle. Port: null-or-empty ⇒ resolve via
+  `context.topicNames(...)`; unresolvable ⇒ topic matches no manipulation, counted via
+  `manipulation.name_mapping_failures` and logged WARN; uniform across all three paths. The investigation's
+  ShareFetch-only handling (records=null + UNKNOWN_TOPIC_ID rewrite) is removed; partitions are never rewritten
+  for mapping failures, only skipped. `Uuid.ZERO_UUID` (unset id) is excluded from resolution requests.
+- **Multiple matching manipulations compose**: all applicable manipulations apply in configured order; the
+  batch axis composes last-writer-wins per axis (compression, timestamp shift). The record axis fold is P7.
+  The investigation's undocumented first-match-wins is gone.
+- **`windowSize` is now config** (`windowSize` root key, default 50, validated ≥ 1), not a hardcoded 50.
+- **`onError`**: binds as an always-a-map `{ policy: fail|drop|respond|passthrough }`, case-insensitive with
+  lowercase wire spellings (plan's YAML works as written). Per-manipulation override nests under `then:` (as in
+  the plan's §3.4 YAML) and beats the filter-wide default. Direction × policy matrix validated at startup:
+  `drop` × `INTO_CLUSTER` rejected. The remaining policy machinery (respond/passthrough application, KIP-467)
+  is P8; `manipulation.errors` already fires with `policy`/`category` tags on the encode fail-closed path.
+- **`shiftTimestampBy` Duration binding**: the proxy's config parser only binds kroxylicious's compact form
+  (`5m`, `1h30m`); the plan's `PT5M` example would not parse. `Then.shiftTimestampBy` therefore uses a small
+  lenient deserializer accepting ISO-8601 *and* the compact form. Sub-millisecond shifts are rejected at startup
+  (engine shifts whole milliseconds).
+- **Metrics scaffolding** (micrometer, `provided` scope — the proxy supplies it): `manipulation.records`
+  (`virtual_cluster`, `direction`; counts records admitted to the pipeline once per record per matched
+  partition, regardless of manipulation count), `manipulation.errors` (adds `policy`, `category`), and
+  `manipulation.name_mapping_failures` (`virtual_cluster`, `direction`). Global registry is the production path;
+  tests add a `SimpleMeterRegistry` per method and remove it afterwards.
+- **Legacy batch + batch edit fails closed end-to-end and is tested**: the encoder throws, the partition stage
+  completes exceptionally, `onProduceRequest` completes exceptionally, nothing is forwarded, and
+  `manipulation.errors{policy=fail,category=permanent}` increments by 1.
+- **ServiceLoader discovery proven through the proxy's parser**: `PluginDiscoveryTest` parses a complete proxy
+  `Configuration` via `ConfigParser` — by FQCN and by simple class name — asserting the `@Plugin` registration
+  and the config binding exactly as deployed. `kroxylicious-runtime` is a **test-scope** dependency only
+  (the same parser the proxy uses for the binding tests); main never depends on it.
+- **`manipulation-test-plugins` stays pom-only until P7** (its contents arrive with the fold, as the plan's P7
+  text says); P6 tests use the published `kroxylicious-filter-test-support` (MockFilterContext etc.) rather than
+  vendoring — the artifact is reusable as-is.
+- **P6 scope deletions carried out**: the investigation's header predicates (`ifRecord.hasAnyHeader`),
+  `RecordWhen`, `RecordThen`, `HeaderPredicate`, `SchemaRef`, `SchemaRegistry`, `NamedTransformation`,
+  `transformations`, `newTimestamp` — all gone. `When` = direction + optional `inTopic` + optional `clientSubject`.
+- **Subject predicates** use the 0.25.x `io.kroxylicious.identity` bridge types (`Identity`, deprecated-for-removal
+  in 0.25.x; `@SuppressWarnings("removal")`); principals match on implementation-class FQCN + name
+  (as before) — users write e.g. `withType: io.kroxylicious.proxy.authentication.User`.
+- **Config binding failures** surface as startup errors either from the parser (YAML shape errors, unknown
+  policy/compression/service type) or from `initialize()` (drop×produce, sub-millisecond shift, duplicate
+  service names, `then.steps` not yet implemented); either way nothing half-configured runs.
+- **Init lifecycle**: `close()` closes services in reverse order of creation, every service closed even if one
+  fails; first failure is rethrown as RuntimeException with later failures suppressed (the proxy's teardown
+  aggregates these). RecordManipulation.close throws it to the runtime rather than swallowing (the investigation
+  collected a first-exception object and dropped it silently).
+- **Multiple matching manipulations**: topic/subject/direction all match; "first match wins" is gone. Batch
+  edits compose last-writer-wins per axis; the record-axis fold is P7.
+- Runtime group pins aligned to Kroxylicious 0.25.1 for the BOM imports added to the parent pom:
+  micrometer 1.17.1, jackson 2.22.3, slf4j 2.0.20. `micrometer-core` is `provided` in the filter (the proxy
+  supplies it).

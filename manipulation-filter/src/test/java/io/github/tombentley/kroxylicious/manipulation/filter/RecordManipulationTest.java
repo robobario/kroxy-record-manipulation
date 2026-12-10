@@ -1,0 +1,378 @@
+/*
+ * Copyright Record Manipulation Contributors.
+ *
+ * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package io.github.tombentley.kroxylicious.manipulation.filter;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import io.kroxylicious.identity.Subject;
+import io.kroxylicious.proxy.authentication.User;
+import io.kroxylicious.proxy.plugin.PluginConfigurationException;
+import io.kroxylicious.proxy.plugin.UnknownPluginInstanceException;
+
+import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.Manipulation;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.NamedService;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.PrincipalMatch;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.RecordManipulationConfig;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.SubjectMatch;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.Then;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.TopicName;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.When;
+import io.github.tombentley.kroxylicious.manipulation.filter.service.ServiceFactory;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Tests the compilation performed by {@link RecordManipulation#initialize}: turning each configured
+ * {@link Manipulation} into a {@link CompiledManipulation}, the fail-fast rules, and the service lifecycle.
+ */
+class RecordManipulationTest {
+
+    private static final Then DEFAULT_THEN = new Then(null, null, List.of(), null);
+
+    private static RecordManipulationConfig config(Manipulation... manipulations) {
+        return new RecordManipulationConfig(null, null, null, List.of(manipulations));
+    }
+
+    private static RecordManipulationConfig config(List<NamedService> services, Manipulation... manipulations) {
+        return new RecordManipulationConfig(null, null, services, List.of(manipulations));
+    }
+
+    private static Manipulation manipulation(When when, Then then) {
+        return new Manipulation(when, then);
+    }
+
+    private static When when(Direction direction) {
+        return new When(direction, null, null);
+    }
+
+    @Test
+    void compilesOneManipulationPerConfigEntry() {
+        var config = config(manipulation(new When(Direction.INTO_CLUSTER, TopicName.is("orders"), null), DEFAULT_THEN),
+                manipulation(new When(Direction.OUT_OF_CLUSTER, TopicName.is("payments"), null), DEFAULT_THEN));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.compiledManipulations()).hasSize(2);
+    }
+
+    @Test
+    void windowSizeComesFromConfig() {
+        var config = new RecordManipulationConfig(null, 7, null, List.of());
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.windowSize()).isEqualTo(7);
+    }
+
+    @Test
+    void windowSizeDefaultsToFifty() {
+        var config = new RecordManipulationConfig(null, null, null, List.of());
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.windowSize()).isEqualTo(RecordManipulationConfig.DEFAULT_WINDOW_SIZE);
+    }
+
+    @Test
+    void emptyThenCompilesToAllKeep() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER), DEFAULT_THEN));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        var compiled = init.compiledManipulations().getFirst();
+        assertThat(compiled.compressionType()).isNull();
+        assertThat(compiled.shiftTimestampBy()).isNull();
+        assertThat(compiled.steps()).isEmpty();
+        assertThat(compiled.errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.FAIL);
+    }
+
+    @Test
+    void filterLevelOnErrorIsTheDefaultForManipulations() {
+        var config = new RecordManipulationConfig(new ErrorPolicy(ErrorPolicy.Policy.RESPOND), null, null,
+                List.of(manipulation(when(Direction.OUT_OF_CLUSTER), DEFAULT_THEN)));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.compiledManipulations().getFirst().errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.RESPOND);
+    }
+
+    @Test
+    void manipulationOnErrorOverridesFilterDefault() {
+        var config = new RecordManipulationConfig(new ErrorPolicy(ErrorPolicy.Policy.RESPOND), null, null,
+                List.of(manipulation(when(Direction.OUT_OF_CLUSTER),
+                        new Then(null, null, List.of(), new ErrorPolicy(ErrorPolicy.Policy.PASSTHROUGH)))));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.compiledManipulations().getFirst().errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.PASSTHROUGH);
+    }
+
+    @Test
+    void nonEmptyStepsAreRejectedAtStartup() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(new StepConfig("InjectHeader", java.util.Map.of("key", "x"))), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("then.steps");
+    }
+
+    @Test
+    void dropPolicyIsRejectedForProduceDirection() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(), new ErrorPolicy(ErrorPolicy.Policy.DROP))));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("drop");
+    }
+
+    @Test
+    void dropPolicyIsRejectedForProduceDirectionEvenWithFilterDefault() {
+        var config = new RecordManipulationConfig(new ErrorPolicy(ErrorPolicy.Policy.DROP), null, null,
+                List.of(manipulation(when(Direction.INTO_CLUSTER), DEFAULT_THEN)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("drop");
+    }
+
+    @Test
+    void dropPolicyIsAcceptedForFetchDirection() {
+        var config = config(manipulation(when(Direction.OUT_OF_CLUSTER),
+                new Then(null, null, List.of(), new ErrorPolicy(ErrorPolicy.Policy.DROP))));
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.compiledManipulations().getFirst().errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.DROP);
+    }
+
+    @Test
+    void respondPassthroughAndFailAreAcceptedForBothDirections() {
+        for (var direction : Direction.values()) {
+            for (var policy : List.of(ErrorPolicy.Policy.RESPOND, ErrorPolicy.Policy.PASSTHROUGH, ErrorPolicy.Policy.FAIL)) {
+                var config = config(manipulation(when(direction),
+                        new Then(null, null, List.of(), new ErrorPolicy(policy))));
+
+                var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+                assertThat(init.compiledManipulations().getFirst().errorPolicy().policy())
+                        .as("direction %s with policy %s", direction, policy)
+                        .isEqualTo(policy);
+            }
+        }
+    }
+
+    @Test
+    void subMillisecondShiftIsRejected() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, Duration.ofNanos(1_500), List.of(), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("sub-millisecond");
+    }
+
+    @Test
+    void wholeMillisecondAndNegativeShiftsAreAccepted() {
+        var whole = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, Duration.ofMillis(1500), List.of(), null)));
+        var negative = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, Duration.ofMinutes(-5), List.of(), null)));
+
+        assertThat(new RecordManipulation().initialize(new FakeFactoryContext(), whole).compiledManipulations()).hasSize(1);
+        assertThat(new RecordManipulation().initialize(new FakeFactoryContext(), negative).compiledManipulations()).hasSize(1);
+    }
+
+    @Test
+    void compilesExactTopicMatcher() {
+        var matcher = compiledTopicMatcher(TopicName.is("orders"));
+
+        assertThat(matcher.test("orders")).isTrue();
+        assertThat(matcher.test("orders-eu")).isFalse();
+        assertThat(matcher.test(null)).isFalse();
+    }
+
+    @Test
+    void compilesTopicSetMatcher() {
+        var matcher = compiledTopicMatcher(TopicName.isIn(Set.of("orders", "payments")));
+
+        assertThat(matcher.test("orders")).isTrue();
+        assertThat(matcher.test("payments")).isTrue();
+        assertThat(matcher.test("audit")).isFalse();
+        assertThat(matcher.test(null)).isFalse();
+    }
+
+    @Test
+    void compilesTopicRegexMatcher() {
+        var matcher = compiledTopicMatcher(TopicName.matches("orders-.*"));
+
+        assertThat(matcher.test("orders-eu")).isTrue();
+        assertThat(matcher.test("payments")).isFalse();
+        assertThat(matcher.test(null)).isFalse();
+    }
+
+    @Test
+    void matchesAllTopicsWhenInTopicOmitted() {
+        var matcher = compiledTopicMatcher(null);
+
+        assertThat(matcher.test("anything")).isTrue();
+        assertThat(matcher.test(null)).isTrue();
+    }
+
+    private static java.util.function.Predicate<String> compiledTopicMatcher(TopicName inTopic) {
+        var config = config(manipulation(new When(Direction.INTO_CLUSTER, inTopic, null), DEFAULT_THEN));
+        return new RecordManipulation().initialize(new FakeFactoryContext(), config).compiledManipulations().getFirst().topicMatcher();
+    }
+
+    @Test
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    void compilesPrincipalNameMatcher() {
+        var subjectMatch = new SubjectMatch(PrincipalMatch.is(User.class.getName(), "alice"));
+
+        var guard = compiledSubjectGuard(subjectMatch);
+
+        assertThat(guard.test(new Subject(Set.of(new User("alice"))))).isTrue();
+        assertThat(guard.test(new Subject(Set.of(new User("eve"))))).isFalse();
+        assertThat(guard.test(new Subject(Set.of()))).isFalse();
+        assertThat(guard.test(Subject.anonymous())).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    void compilesPrincipalSetMatcher() {
+        var subjectMatch = new SubjectMatch(PrincipalMatch.isIn(User.class.getName(), Set.of("alice", "bob")));
+
+        var guard = compiledSubjectGuard(subjectMatch);
+
+        assertThat(guard.test(new Subject(Set.of(new User("alice"))))).isTrue();
+        assertThat(guard.test(new Subject(Set.of(new User("bob"))))).isTrue();
+        assertThat(guard.test(new Subject(Set.of(new User("eve"))))).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    void compilesPrincipalRegexMatcher() {
+        var subjectMatch = new SubjectMatch(PrincipalMatch.matches(User.class.getName(), "(alice|bob)"));
+
+        var guard = compiledSubjectGuard(subjectMatch);
+
+        assertThat(guard.test(new Subject(Set.of(new User("alice"))))).isTrue();
+        assertThat(guard.test(new Subject(Set.of(new User("eve"))))).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    void principalMatcherIsTypeSensitive() {
+        var subjectMatch = new SubjectMatch(PrincipalMatch.is("com.example.NotAUser", "alice"));
+
+        assertThat(compiledSubjectGuard(subjectMatch).test(new Subject(Set.of(new User("alice"))))).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    void matchesAllSubjectsWhenClientSubjectOmitted() {
+        var guard = compiledSubjectGuard(null);
+
+        assertThat(guard.test(Subject.anonymous())).isTrue();
+        assertThat(guard.test(new Subject(Set.of(new User("alice"))))).isTrue();
+    }
+
+    @SuppressWarnings("removal") // proxy Subject is deprecated-for-removal in 0.25.x
+    private static java.util.function.Predicate<io.kroxylicious.identity.Identity> compiledSubjectGuard(SubjectMatch clientSubject) {
+        var config = config(manipulation(new When(Direction.INTO_CLUSTER, null, clientSubject), DEFAULT_THEN));
+        return new RecordManipulation().initialize(new FakeFactoryContext(), config).compiledManipulations().getFirst().subjectGuard();
+    }
+
+    @Test
+    void duplicateServiceNamesAreRejected() {
+        var services = List.of(new NamedService("registry", "TestServiceFactory", new TestServiceFactory.Config("a", false)),
+                new NamedService("registry", "TestServiceFactory", new TestServiceFactory.Config("b", false)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config(services)))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("Duplicate service names");
+    }
+
+    @Test
+    void serviceCreationFailureClosesAlreadyCreatedServices() {
+        var factory = new RecordingServiceFactory();
+        var context = new FakeFactoryContext().with(ServiceFactory.class, "TestServiceFactory", factory);
+        var services = List.of(new NamedService("registry", "TestServiceFactory", new TestServiceFactory.Config("a", false)),
+                new NamedService("broken", "TestServiceFactory", new TestServiceFactory.Config("b", true)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config(services)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("boom");
+
+        assertThat(factory.created).hasSize(1);
+        assertThat(factory.created.getFirst().closed()).isTrue();
+    }
+
+    @Test
+    void unknownServiceTypePropagatesAndCreatesNothing() {
+        var context = new FakeFactoryContext(); // nothing registered
+        var services = List.of(new NamedService("registry", "DoesNotExistServiceType", new TestServiceFactory.Config("a", false)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config(services)))
+                .isInstanceOf(UnknownPluginInstanceException.class);
+    }
+
+    @Test
+    void closeClosesAllServices() {
+        var factory = new RecordingServiceFactory();
+        var context = new FakeFactoryContext().with(ServiceFactory.class, "TestServiceFactory", factory);
+        var services = List.of(new NamedService("first", "TestServiceFactory", new TestServiceFactory.Config("a", false)),
+                new NamedService("second", "TestServiceFactory", new TestServiceFactory.Config("b", false)));
+        var config = config(services);
+        var recordManipulation = new RecordManipulation();
+        var init = recordManipulation.initialize(context, config);
+
+        recordManipulation.close(init);
+
+        assertThat(factory.created).hasSize(2);
+        assertThat(factory.created).allMatch(TestServiceFactory.Service::closed);
+    }
+
+    @Test
+    void createFilterReturnsAFilter() {
+        var context = new FakeFactoryContext();
+        var recordManipulation = new RecordManipulation();
+        var init = recordManipulation.initialize(context, config());
+
+        assertThat(recordManipulation.createFilter(context, init)).isNotNull();
+    }
+
+    /**
+     * A {@link ServiceFactory} that records the services it creates; used to assert lifecycle behaviour
+     * without any I/O.
+     */
+    private static final class RecordingServiceFactory
+            implements ServiceFactory<TestServiceFactory.Config, TestServiceFactory.Service> {
+
+        private final List<TestServiceFactory.Service> created = new ArrayList<>();
+
+        @Override
+        public TestServiceFactory.Service create(TestServiceFactory.Config config) {
+            if (config.failOnCreate()) {
+                throw new IllegalStateException("boom (url=" + config.url() + ")");
+            }
+            var service = new TestServiceFactory.Service(config);
+            created.add(service);
+            return service;
+        }
+    }
+}

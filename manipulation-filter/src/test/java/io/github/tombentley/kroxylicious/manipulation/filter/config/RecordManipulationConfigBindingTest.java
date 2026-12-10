@@ -1,0 +1,278 @@
+/*
+ * Copyright Record Manipulation Contributors.
+ *
+ * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package io.github.tombentley.kroxylicious.manipulation.filter.config;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+import io.kroxylicious.proxy.config.ConfigParser;
+
+import io.github.tombentley.kroxylicious.manipulation.filter.TestServiceFactory;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Binds YAML the way the proxy does — through its own config parser — and asserts the shape of the resulting
+ * {@link RecordManipulationConfig} and the failure modes of operator mistakes.
+ */
+class RecordManipulationConfigBindingTest {
+
+    private static RecordManipulationConfig bind(String yaml) throws IOException {
+        return ConfigParser.createObjectMapper().readValue(yaml, RecordManipulationConfig.class);
+    }
+
+    private static void assertBindingFails(String yaml, String messagePart) {
+        assertThatThrownBy(() -> bind(yaml))
+                .satisfies(e -> assertThat(messagesOf(e)).anyMatch(message -> message.contains(messagePart)));
+    }
+
+    private static List<String> messagesOf(Throwable e) {
+        List<String> messages = new java.util.ArrayList<>();
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t.getMessage() != null) {
+                messages.add(t.getMessage());
+            }
+        }
+        return messages;
+    }
+
+    @Test
+    void bindsAFullyPopulatedConfig() throws IOException {
+        var config = bind("""
+                windowSize: 7
+                onError: { policy: respond }
+                services:
+                  - name: registry
+                    type: TestServiceFactory
+                    config: { url: https://registry.example.internal, failOnCreate: false }
+                manipulations:
+                  - when:
+                      direction: INTO_CLUSTER
+                      inTopic: { withName: orders }
+                      clientSubject:
+                        containsPrincipal:
+                          withType: io.kroxylicious.proxy.authentication.User
+                          withName: alice
+                    then:
+                      compressionType: ZSTD
+                      shiftTimestampBy: PT5M
+                      steps: []
+                      onError: { policy: drop }
+                """);
+
+        assertThat(config.windowSize()).isEqualTo(7);
+        assertThat(config.onError().policy()).isEqualTo(ErrorPolicy.Policy.RESPOND);
+        assertThat(config.services()).hasSize(1);
+        assertThat(config.services().get(0).name()).isEqualTo("registry");
+        assertThat(config.services().get(0).type()).isEqualTo("TestServiceFactory");
+        assertThat(config.services().get(0).config()).isEqualTo(new TestServiceFactory.Config("https://registry.example.internal", false));
+
+        assertThat(config.manipulations()).hasSize(1);
+        var m = config.manipulations().get(0);
+        assertThat(m.when().direction()).isEqualTo(Direction.INTO_CLUSTER);
+        assertThat(m.when().inTopic()).isEqualTo(TopicName.is("orders"));
+        assertThat(m.when().clientSubject().containsPrincipal())
+                .isEqualTo(PrincipalMatch.is("io.kroxylicious.proxy.authentication.User", "alice"));
+        assertThat(m.then().compressionType().name()).isEqualTo("ZSTD");
+        assertThat(m.then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(m.then().steps()).isEmpty();
+        assertThat(m.then().onError().policy()).isEqualTo(ErrorPolicy.Policy.DROP);
+    }
+
+    @Test
+    void appliesDefaultsWhenOptionalMembersAreAbsent() throws IOException {
+        var config = bind("""
+                manipulations:
+                  - when: { direction: OUT_OF_CLUSTER }
+                    then: {}
+                """);
+
+        assertThat(config.windowSize()).isEqualTo(RecordManipulationConfig.DEFAULT_WINDOW_SIZE);
+        assertThat(config.onError().policy()).isEqualTo(ErrorPolicy.Policy.FAIL);
+        assertThat(config.services()).isEmpty();
+        var m = config.manipulations().get(0);
+        assertThat(m.when().inTopic()).isNull();
+        assertThat(m.when().clientSubject()).isNull();
+        assertThat(m.then().compressionType()).isNull();
+        assertThat(m.then().shiftTimestampBy()).isNull();
+        assertThat(m.then().steps()).isEmpty();
+        assertThat(m.then().onError()).isNull();
+    }
+
+    @Test
+    void bindsBothSpellingsOfShiftTimestampBy() throws IOException {
+        var iso = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: PT5M }
+                """);
+        assertThat(iso.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
+
+        var compact = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: 5m }
+                """);
+        assertThat(compact.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
+
+        var negative = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: -PT1H30M }
+                """);
+        assertThat(negative.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(-90));
+    }
+
+    @Test
+    void rejectsEmptyTimestampShift() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: "" }
+                """, "ISO-8601");
+    }
+
+    @Test
+    void rejectsGarbageTimestampShift() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: soon }
+                """, "ISO-8601");
+    }
+
+    @Test
+    void rejectsZeroWindowSize() {
+        assertBindingFails("""
+                windowSize: 0
+                manipulations: []
+                """, "windowSize must be at least 1");
+    }
+
+    @Test
+    void rejectsUnknownPolicy() {
+        assertBindingFails("""
+                onError: { policy: explode }
+                manipulations: []
+                """, "Unknown onError policy 'explode'");
+    }
+
+    @Test
+    void policyBindingIsCaseInsensitive() throws IOException {
+        var config = bind("""
+                onError: { policy: FAIL }
+                manipulations: []
+                """);
+        assertThat(config.onError().policy()).isEqualTo(ErrorPolicy.Policy.FAIL);
+
+        var config2 = bind("""
+                onError: { policy: Respond }
+                manipulations: []
+                """);
+        assertThat(config2.onError().policy()).isEqualTo(ErrorPolicy.Policy.RESPOND);
+    }
+
+    @Test
+    void rejectsMissingDirection() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { inTopic: { withName: orders } }
+                    then: {}
+                """, "direction");
+    }
+
+    @Test
+    void rejectsUnknownCompressionType() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { compressionType: BROTLI }
+                """, "BROTLI");
+    }
+
+    @Test
+    void rejectsAmbiguousTopicNameForms() {
+        assertBindingFails("""
+                manipulations:
+                  - when:
+                      direction: INTO_CLUSTER
+                      inTopic: { withName: orders, withNameMatching: "ord-.*" }
+                    then: {}
+                """, TopicName.MSG);
+    }
+
+    @Test
+    void rejectsUnknownServiceTypeAtStartup() {
+        // The proxy resolves the concrete config type of a named service at bind time; an unknown
+        // implementation name fails startup before the filter is ever initialized.
+        assertBindingFails("""
+                services:
+                  - name: registry
+                    type: DoesNotExistServiceType
+                    config: { url: https://registry.example.internal }
+                manipulations: []
+                """, "DoesNotExistServiceType");
+    }
+
+    @Test
+    void rejectsStepWithMissingPlugin() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - config: { key: x }
+                """, "plugin");
+    }
+
+    @Test
+    void rejectsStepWithEmptyPlugin() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ""
+                          config: { key: x }
+                """, "plugin must not be empty");
+    }
+
+    @Test
+    void stepsBindAsRawPluginConfig() throws IOException {
+        // Step plugin configs are bound against the plugin's own config type, which is resolved when the
+        // step plugin is known; unknown plugins surface as startup errors from the filter, and the raw
+        // config object binds either way.
+        var config = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: SomePlugin
+                          config: { key: x-trace-id, value: "00-abc-01" }
+                """);
+        var steps = config.manipulations().get(0).then().steps();
+        assertThat(steps).hasSize(1);
+        assertThat(steps.get(0).plugin()).isEqualTo("SomePlugin");
+        assertThat(steps.get(0).config()).isInstanceOf(java.util.Map.class);
+    }
+
+    @Test
+    void rejectsDuplicateServiceNamesOnlyAtStartup() throws IOException {
+        // Duplicates bind fine; they are rejected when the filter is initialized (creation time).
+        var config = bind("""
+                services:
+                  - { name: registry, type: TestServiceFactory, config: { url: a, failOnCreate: false } }
+                  - { name: registry, type: TestServiceFactory, config: { url: b, failOnCreate: false } }
+                manipulations: []
+                """);
+        assertThat(config.services()).hasSize(2);
+    }
+}
