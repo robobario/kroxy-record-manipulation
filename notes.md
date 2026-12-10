@@ -566,10 +566,19 @@ size before any bytes are read.
 - **Legacy (magic < V2) compressed batches** get a pre-flight pass: the outer wrapper's value bytes are
   decompressed through a read-and-discard loop with an 8 KiB scratch and a hard byte limit, before the real
   (counting) decode runs. A legacy bomb fails on the pre-flight, before any allocation proportional to its contents.
+  Cover is now real: `legacyCompressedBatchOverLimitFailsBeforeDecoding` builds a genuine compressed v1 wrapper
+  (snappy, honest framing — 4 MiB of zeros under a 1 MiB cap) and pins the pre-flight's failure message
+  (`decompresses to more than …`), not merely the exception type. Note for posterity: there is still no way to
+  *forge* a huge-length legacy inner message through the builder (it always serializes honest inner records), so
+  a hand-crafted forged-length attack — unlike the v2 splice test — is not possible without hand-building the
+  entire outer wrapper framing; the pre-flight's protection does not depend on such a test, since it guards the
+  byte count of any content at all.
 - **Tests.** A splice-shaped attack test corrupts a valid batch so its record declares ~1 GB; the transform fails
   with `DecompressionLimitException` naming the declared size — it never materializes the buffer (an allocation-first
-  implementation would die as `OutOfMemoryError`). Decode-time cap, record-count cap, control-batch exemption,
-  byte-exactness parity (resolve() ≡ encoder) and the full P2/P3 suites stay green through the rewrite.
+  implementation would die as `OutOfMemoryError`). A legacy compressed bomb (snappy wrapper, honest framing, 4 MiB
+  zeros under a 1 MiB cap) is pinned to the pre-flight's failure message. Decode-time cap, record-count cap,
+  control-batch exemption, byte-exactness parity (resolve() ≡ encoder) and the full P2/P3 suites stay green through
+  the rewrite.
 - **Encoder's `decompressedBlock`** (the documented double decompression) is now provably bounded by the cap: its
   input is the same compressed bytes the decoder just bounded; unchanged per the plan's follow-up note.
 - **Still unbounded by these caps:** allocations a plugin performs inside a step (e.g. a Jackson tree build for a

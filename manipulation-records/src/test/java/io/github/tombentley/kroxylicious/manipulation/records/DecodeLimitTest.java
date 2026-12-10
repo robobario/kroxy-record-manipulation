@@ -122,6 +122,24 @@ class DecodeLimitTest {
     }
 
     @Test
+    void legacyCompressedBatchOverLimitFailsBeforeDecoding() {
+        // a highly compressible payload: tiny on the wire, large deflated — the pre-flight guard must stop it
+        byte[] value = new byte[4 * 1024 * 1024];
+        MemoryRecords legacy = MemoryRecords.withRecords((byte) 1, Compression.snappy().build(),
+                new SimpleRecord(100L, null, value));
+
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(legacy).applyAsync(
+                (batch, record) -> CompletableFuture.completedFuture(RecordEdit.keep()),
+                newBuffer(), options(4, 1024 * 1024, 100)); // 1 MiB cap
+
+        Throwable thrown = catchThrowable(() -> stage.toCompletableFuture().join());
+        assertThat(thrown).isInstanceOfSatisfying(java.util.concurrent.CompletionException.class,
+                completion -> assertThat(completion.getCause())
+                        .isInstanceOfSatisfying(DecompressionLimitException.class,
+                                limit -> assertThat(limit.getMessage()).contains("decompresses to more than")));
+    }
+
+    @Test
     void controlBatchBypassesDecodeLimits() {
         MutableRecordBatch controlBatch = RecordTestUtils.abortTransactionControlBatch(0);
         MemoryRecords input = RecordTestUtils.memoryRecords(controlBatch);
