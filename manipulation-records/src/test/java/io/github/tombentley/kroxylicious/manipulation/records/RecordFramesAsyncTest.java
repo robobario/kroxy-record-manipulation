@@ -103,6 +103,58 @@ class RecordFramesAsyncTest {
     }
 
     @Test
+    void foreignStageFlowsThroughTheDriverPreservingOrder() {
+        // Given: a transform whose stages are not future-backed, completed out of order
+        MemoryRecords input = singleRecordBatches(4);
+        ControllableTransform transform = new ControllableTransform(true);
+
+        // When
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(input).applyAsync(transform, newBuffer(), options(10));
+        transform.complete("v2", RecordEdit.keep());
+        transform.complete("v0", RecordEdit.keep());
+        transform.complete("v3", RecordEdit.keep());
+        transform.complete("v1", RecordEdit.keep());
+
+        // Then: completion observed, ordering preserved, no exception
+        MemoryRecords actual = completed(stage);
+        assertThat(records(actual)).extracting(Record::offset).containsExactly(0L, 1L, 2L, 3L);
+        assertAllValid(actual);
+    }
+
+    @Test
+    void alreadyCompletedForeignStageFlowsInline() {
+        // Given: a foreign stage that is already complete when the driver probes it
+        MemoryRecords input = singleRecordBatches(3);
+
+        // When
+        MemoryRecords actual = completed(RecordFrames.of(input).applyAsync(
+                (batch, record) -> {
+                    UnbackedFuture stage = new UnbackedFuture();
+                    stage.complete(RecordEdit.keep());
+                    return stage;
+                },
+                newBuffer(), options(4)));
+
+        // Then
+        assertThat(bytes(actual)).isEqualTo(bytes(input));
+    }
+
+    @Test
+    void foreignStageFailureFailsTheStage() {
+        // Given: a foreign stage that completes exceptionally
+        MemoryRecords input = singleRecordBatches(3);
+        ControllableTransform transform = new ControllableTransform(true);
+
+        // When
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(input).applyAsync(transform, newBuffer(), options(4));
+        transform.fail("v1", new RuntimeException("boom"));
+
+        // Then: the failure is observed through the marshalling hop
+        assertThat(stage.toCompletableFuture()).isCompletedExceptionally();
+        assertThatThrownBy(() -> stage.toCompletableFuture().join()).hasRootCauseMessage("boom");
+    }
+
+    @Test
     void emitsBatchesInOrderDespiteScrambledCompletion() {
         // Given
         MemoryRecords input = singleRecordBatches(4);
@@ -331,15 +383,24 @@ class RecordFramesAsyncTest {
     private static final class ControllableTransform implements RecordTransform {
 
         private final Map<String, CompletableFuture<RecordEdit>> byValue = new LinkedHashMap<>();
+        private final boolean foreign;
         private int invocations;
         private int completedCount;
         private int peakOutstanding;
+
+        private ControllableTransform() {
+            this(false);
+        }
+
+        private ControllableTransform(boolean foreign) {
+            this.foreign = foreign;
+        }
 
         @Override
         public CompletionStage<RecordEdit> transform(BatchView batch, RecordView record) {
             invocations++;
             peakOutstanding = Math.max(peakOutstanding, invocations - completedCount);
-            CompletableFuture<RecordEdit> future = new CompletableFuture<>();
+            CompletableFuture<RecordEdit> future = foreign ? new UnbackedFuture() : new CompletableFuture<>();
             byValue.put(str(record.value()), future);
             return future;
         }
@@ -360,6 +421,19 @@ class RecordFramesAsyncTest {
             CompletableFuture<RecordEdit> future = byValue.get(value);
             assertThat(future).as("no pending transform for value %s", value).isNotNull();
             return future;
+        }
+    }
+
+    /**
+     * A {@code CompletableFuture} whose {@code toCompletableFuture()} throws, as a
+     * {@link CompletionStage} is permitted to do — the driver must not rely on stages being future-backed.
+     * Everything else behaves exactly like a {@code CompletableFuture}.
+     */
+    private static final class UnbackedFuture extends CompletableFuture<RecordEdit> {
+
+        @Override
+        public CompletableFuture<RecordEdit> toCompletableFuture() {
+            throw new UnsupportedOperationException("this stage is not backed by a CompletableFuture");
         }
     }
 

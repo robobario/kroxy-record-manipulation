@@ -208,13 +208,22 @@ final class AsyncTransformDriver {
     /**
      * Marshals a transform's completion onto the assembly thread, unless it has already completed — in which
      * case it is left on the current (assembly) thread so the warm path pays no thread hop.
+     *
+     * <p>A stage returned by a transform may be any {@code CompletionStage}; it need not be backed by a
+     * {@link CompletableFuture} and there is no {@code isDone()} on the interface, so completion is probed
+     * with a non-async completion action (which runs inline for an already-complete stage). If the probe
+     * observes completion, the stage is returned as-is; otherwise completion is hopped through the executor
+     * via {@code whenCompleteAsync}, which works for any stage whether or not it has already completed by
+     * the time the hop is attached.</p>
      */
     private CompletionStage<RecordEdit> marshal(CompletionStage<RecordEdit> stage) {
-        CompletableFuture<RecordEdit> future = stage.toCompletableFuture();
-        if (future.isDone()) {
+        boolean[] done = { false };
+        stage.whenComplete((edit, error) -> done[0] = true);
+        if (done[0]) {
             return stage;
         }
-        return future.whenCompleteAsync((edit, error) -> {
+        return stage.whenCompleteAsync((edit, error) -> {
+            // no-op: hop only, so the callback that consumes the edit runs on the assembly executor
         }, executor);
     }
 
