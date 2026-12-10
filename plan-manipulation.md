@@ -770,7 +770,7 @@ Decisions made landing the phase:
   does), never from a stale `~/.m2` — the installed 0.1.0-SNAPSHOTs can lag the working
   tree (observed: services file missing `InjectHeader`, startup NPE-style confusion).
 
-**P14 — Javadoc audit.** Audit `manipulation-records`, `manipulation-spi` and
+**P14 — Javadoc audit.** *Landed* — commit `012b30c`. Audit `manipulation-records`, `manipulation-spi` and
 `manipulation-payload-spi` against §3 principle 6 (client contract only): every public
 type and member documented for its caller; must-not-assume clauses where useful (e.g.
 exception types and wrapping unspecified; buffer validity windows; the tree-retention
@@ -778,6 +778,19 @@ rule; the drop rule); no internal detail; no plan references; examples stay mini
 contract-relevant, not tutorials. Fix violations in place; the three modules' javadoc is
 warning-clean. Other modules' javadoc is out of scope for the audit (written to the same
 standard; spot-fix only if a violation surfaces in passing).
+
+Decisions made landing the phase:
+- No plan references or layer shorthand existed anywhere — the P1–P13 javadoc was written
+  to the standard; the fixes were small and surgical (see notes.md §10). The one outright
+  error found: `BatchView.batchOrdinal()` was documented as the KIP-467 `recordErrors`
+  `batchIndex` — it is not (that names a record's position within its batch); reworded to
+  diagnostics-only with a must-not-assume clause.
+- `TransformInitializationContext` gained the unknown-name/unspecified-exception clause its
+  payload-scope counterpart already carried.
+- Driver-behaviour promises a caller must not rely on were dropped (warm-stage "no window
+  slot"); only the inline/no-thread-hop guarantee remains.
+- `AsyncTransformDriver.marshal()`'s `toCompletableFuture()` is P15's code change, not an
+  audit fix; the audit deliberately changed no behaviour.
 
 **P15 — AsyncTransformDriver: completion-stage independence.** `marshal()` calls
 `toCompletableFuture()`, which may throw `UnsupportedOperationException` per the JDK
