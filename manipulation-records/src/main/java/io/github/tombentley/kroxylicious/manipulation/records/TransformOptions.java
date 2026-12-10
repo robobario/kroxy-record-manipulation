@@ -12,7 +12,7 @@ import java.util.concurrent.Executor;
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
- * <p>Options for the asynchronous ({@link RecordFrames#applyAsync}).</p>
+ * <p>Options for the asynchronous terminals of {@link RecordFrames#applyAsync}.</p>
  *
  * <p>The window size {@code W} bounds the number of records whose transform has been started but not yet
  * completed at once: at most {@code W} transforms are in flight across the whole driver, independently of how

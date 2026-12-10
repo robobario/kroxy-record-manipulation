@@ -16,6 +16,8 @@ package io.github.tombentley.kroxylicious.manipulation.spi;
  * <p>In contrast, the caller of {@link #pluginInstance(Class, String)} is responsible for managing the
  * lifecycle of the returned plugin: if the plugin has a close method then it is the caller's job to arrange
  * that it is called at the appropriate time.</p>
+ *
+ * <p>Unknown names fail with an unchecked exception; the type is unspecified.</p>
  */
 public interface TransformInitializationContext {
 

@@ -13,7 +13,7 @@ import io.kroxylicious.kafka.common.record.internal.CompressionType;
 import io.kroxylicious.kafka.common.record.internal.RecordBatch;
 
 /**
- * A {@link BatchView} backed by an inherited {@link RecordBatch}. Iterating {@link #records()} decodes (and, for
+ * A {@link BatchView} backed by the upstream {@link RecordBatch}. Iterating {@link #records()} decodes (and, for
  * a compressed batch, decompresses) the records.
  *
  * <p>Decoding is capped by the {@link DecodeLimits} this view was created with: the batch's declared record count

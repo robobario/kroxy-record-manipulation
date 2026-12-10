@@ -79,8 +79,10 @@ public interface BatchView {
      * (non-control) batches, in wire order. Control batches report {@code -1} — they are never handed to a
      * transform and carry no meaningful position in the data sequence.
      *
-     * <p>Used to attribute failures to a specific batch (e.g. the {@code batchIndex} of a produce error response,
-     * KIP-467). Empty data batches consume an ordinal even though they carry no records.</p>
+     * <p>For diagnostics: logs and metrics attributing a failure or an edit to a batch within a partition.
+     * It is not the {@code batchIndex} carried by record-error lists in produce error responses (KIP-467),
+     * which names a record's position within its batch. Empty data batches consume an ordinal even though they
+     * carry no records.</p>
      *
      * @return the 0-based data-batch ordinal, or {@code -1} for a control batch
      */

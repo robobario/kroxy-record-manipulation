@@ -612,3 +612,36 @@ size before any bytes are read.
   sleep: while `LatencyPlugin`'s gate is armed (which happens after the budget is acquired), the second
   produce cannot complete; after release it completes inside the bound. Fails only spuriously if the second
   produce hasn't reached the proxy within 2 s, which loopback in-VM traffic doesn't do.
+
+## 10. Javadoc audit (P14, 2026-12-10)
+
+Audited `manipulation-records`, `manipulation-spi` and `manipulation-payload-spi` against §3 principle 6
+(client contract only; no internal detail; no plan references; must-not-assume clauses; examples minimal and
+contract-relevant). Found no plan references or layer shorthand anywhere — the P1–P13 javadoc was written to
+the standard. Fixes, all small:
+
+- `BatchView.batchOrdinal()` claimed it was used for "the `batchIndex` of a produce error response, KIP-467"
+  — wrong: KIP-467's `recordErrors[].batchIndex` is the offending *record's* position within its batch, not
+  the batch's ordinal within the partition. Reworded to diagnostics-only plus an explicit must-not-assume.
+- `TransformInitializationContext` (record scope) was missing the "unknown names fail with an unchecked
+  exception; the type is unspecified" clause its payload-scope counterpart already carried — added for parity.
+- `RecordTransform` promised "streams them through without consuming a window slot" — a driver-behaviour
+  promise a caller must not rely on; reworded to what is guaranteed (inline, on the invoking thread, no
+  thread hop).
+- `RecordFrames.of` called `MemoryRecords` "the only implementation of `BaseRecords` a proxy filter ever
+  sees" — `MemoryRecords` is itself an interface; reworded to the actual constraint (kroxylicious hands
+  filters `MemoryRecords`; other `BaseRecords` implementations are rejected with a legible
+  `IllegalArgumentException`).
+- `DecompressionLimitException` linked its limits to the builder accessors that define them
+  (`{@link TransformOptions#maxRecordsPerBatch()}` etc.) instead of loose code spans.
+- Cosmetic: "inherited" → "the upstream" for the two package-private impl classes' backing references;
+  `TransformOptions` opening line completed ("the asynchronous terminals of"); `ResolvedRecord` direct
+  construction wording; `Payload.toString()` meta-comment; `PayloadCodec.tag()` call-frequency phrasing;
+  one private field gained a comment (the only javadoc warning the audit surfaced).
+- Deliberately left alone: `StageEdit`'s "flows where a drop is rejected fail the record instead" (accurate
+  at the granularity a step can observe), "payload-scope"/"record-scope" terminology (public product
+  vocabulary, used on the public pages), `package-info` worked examples (minimal, contract-relevant — verified
+  they compile against the current API). `AsyncTransformDriver.marshal()`'s `toCompletableFuture()` is the
+  known remaining contract issue — it is P15's code change, not an audit fix.
+
+`mvn javadoc:javadoc` is warning-clean on the three modules; `mvn -B -ntp verify` green incl. the ITs.

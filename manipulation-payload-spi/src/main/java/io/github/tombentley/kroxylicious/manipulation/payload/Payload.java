@@ -153,7 +153,7 @@ public final class Payload {
 
     @Override
     public String toString() {
-        // Undocumented detail; for debugging only. No content is printed.
+        // Debugging aid; prints no content, only sizes/codec ids.
         if (backing instanceof BytesBacking bytesBacking) {
             return "Payload[bytes, size=" + bytesBacking.content().remaining() + "]";
         }

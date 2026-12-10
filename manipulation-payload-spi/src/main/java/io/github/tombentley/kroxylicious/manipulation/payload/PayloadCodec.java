@@ -19,8 +19,8 @@ import java.nio.ByteBuffer;
 public interface PayloadCodec<T> {
 
     /**
-     * The identity of this codec and of the schema its payloads carry, if any. Called more times than it is
-     * created; implementations that allocate the tag on each call will pay for it on every payload.
+     * The identity of this codec and of the schema its payloads carry, if any. Called on every payload and at
+     * every step; implementations that allocate the tag per call pay for it every time.
      * @return the tag (never null, and equal in every call)
      */
     CodecTag tag();

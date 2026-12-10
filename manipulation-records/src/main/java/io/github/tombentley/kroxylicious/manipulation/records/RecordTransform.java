@@ -23,8 +23,8 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * stage with a {@code null} edit, fails the partition exceptionally.</p>
  *
  * <p>Transforms that resolve synchronously (for example from a warm cache, or a {@code keep()}) should return
- * an already-completed stage (via {@link java.util.concurrent.CompletableFuture#completedFuture}); the
- * bounded-window driver recognises these and streams them through without consuming a window slot.</p>
+ * an already-completed stage (via {@link java.util.concurrent.CompletableFuture#completedFuture}); the driver
+ * runs those inline on the invoking thread, with no thread hop.</p>
  *
  * <p>The engine does not know the direction of the operation. A fetch-direction record may be
  * {@linkplain RecordEdit#drop() dropped}; rejecting produce-side drops and enforcing any per-direction policy

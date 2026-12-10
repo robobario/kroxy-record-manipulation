@@ -45,8 +45,8 @@ public final class RecordFrames {
 
     /**
      * Create a handle over the given records.
-     * @param records the records to wrap; must not be null and must hold {@link MemoryRecords} — the only
-     *                implementation of {@link BaseRecords} a proxy filter ever sees. Other implementations
+     * @param records the records to wrap; must not be null and must hold {@link MemoryRecords} —
+     *                kroxylicious hands filters {@code MemoryRecords}; other {@link BaseRecords} implementations
      *                (e.g. {@code FileRecords}) are rejected rather than failing with a {@code ClassCastException}.
      * @return the handle
      * @throws NullPointerException if {@code records} is null

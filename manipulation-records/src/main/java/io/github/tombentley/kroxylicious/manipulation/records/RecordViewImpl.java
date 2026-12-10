@@ -14,7 +14,7 @@ import io.kroxylicious.kafka.common.record.internal.Record;
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
- * A {@link RecordView} backed by an inherited {@link Record}. Key and value are the record's own
+ * A {@link RecordView} backed by the upstream {@link Record}. Key and value are the record's own
  * (zero-copy) buffers.
  */
 final class RecordViewImpl implements RecordView {

@@ -16,8 +16,8 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 
 /**
  * The resolved form of a record after a {@link RecordEdit} has been applied: the key, value, headers and
- * timestamp to write. Usually obtained from {@link RecordEdit#resolve(RecordView)}; constructing directly is
- * legal and gets the same treatment.
+ * timestamp to write. Usually obtained from {@link RecordEdit#resolve(RecordView)}; constructing it directly is
+ * supported and wraps the components in the same way.
  *
  * <p>Key and value are read-only buffers sharing (without copying) the content of the slices produced by the
  * edit — valid only for the duration of the record's transform, and never to be retained beyond it. The content

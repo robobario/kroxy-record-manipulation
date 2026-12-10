@@ -42,6 +42,7 @@ public final class TransformException extends RuntimeException {
         DEPENDENCY
     }
 
+    /** The category of this failure; see {@link #category()}. */
     private final Category category;
 
     private TransformException(Category category, String message, @Nullable Throwable cause) {

@@ -8,8 +8,8 @@ package io.github.tombentley.kroxylicious.manipulation.records;
 
 /**
  * Thrown when a batch exceeds a configured decode-time limit: the declared or observed record count exceeds
- * {@code maxRecordsPerBatch}, or the decompressed bytes of the records in a batch exceed
- * {@code maxDecompressedBatchBytes} while decoding.
+ * {@link TransformOptions#maxRecordsPerBatch()}, or the decompressed bytes of the records in a batch exceed
+ * {@link TransformOptions#maxDecompressedBatchBytes()} while decoding.
  *
  * <p>This is a fail-closed condition: the transform that tripped the limit is aborted before the offending bytes
  * are materialized beyond the limit, and no partial output is produced.</p>
