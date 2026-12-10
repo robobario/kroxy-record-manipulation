@@ -39,6 +39,11 @@ an external jar on the proxy's classpath — no changes to `kroxylicious-runtime
 (`io.kroxylicious.kafka.common.record.internal.*` and generated message classes), the pinned
 version must match (or be compatible with) the Kroxylicious deployment you run.
 
+## Documentation
+
+- [Operator reference](docs/operator-reference.adoc) — configuration schema, error-handling
+  semantics, the memory budget and decode-time caps, metrics, and sizing guidance.
+
 ## Build
 
 ```shell

@@ -1,0 +1,630 @@
+////
+  // Copyright Record Manipulation Contributors.
+  //
+  // Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+////
+= Record Manipulation Filter — Operator Reference
+:_doc_copyright: Record Manipulation Contributors
+
+// This page is the configuration and operations reference for the Record Manipulation
+// filter for Kroxylicious. It assumes the filter is deployed as an external jar on the
+// proxy's classpath. It describes what the filter does, how to configure it, what its
+// failure semantics are, and how to observe and size its memory budget.
+
+[#overview]
+== What this filter does
+
+The Record Manipulation filter rewrites Kafka records in flight as they pass through the
+proxy — masking, header injection, recompression, timestamp shifting, and JSON property
+removal and patching — as an ordered pipeline of single-purpose plugins. A record matched by a
+manipulation's `when` clause has that manipulation's `then` clause applied to it. A record
+matched by no manipulation is passed through untouched, byte for byte.
+
+Manipulations are configured as a list. When several manipulations match the same record,
+all of them apply, in configured order: batch-level edits compose last-writer-wins per axis
+(compression, timestamp shift), and the record-level steps run as one ordered pipeline
+(the matching manipulations' steps concatenated, in order).
+
+The filter never processes a record partially: a failure anywhere in a record's pipeline
+fails the whole partition atomically, or the record is absorbed by an explicit policy
+(see <<error-handling>>). Nothing partial is ever emitted.
+
+[#installing]
+== Installing the filter
+
+The filter is a normal Kroxylicious plugin loaded from jars on the proxy's classpath; no
+changes to Kroxylicious itself are required. Build the project from source:
+
+[source,shell]
+----
+mvn verify
+----
+
+Then put the following jars on the proxy's classpath (in addition to the jars the proxy
+already ships):
+
+* `manipulation-filter` — the filter plugin itself
+* `manipulation-records`, `manipulation-spi`, `manipulation-payload-spi`, `manipulation-budget` — the engine, the plugin SPIs and the memory budget
+* `manipulation-plugins` — `InjectHeader` and `OnError`
+* `manipulation-format-json` — `JsonRemoveProperties` and `JsonApplyPatch` (only if used)
+
+The JSON plugins additionally need `com.jayway.jsonpath:json-path`,
+`com.flipkart.zjsonpatch:zjsonpatch` (and their transitive dependencies, such as
+`json-smart`) on the classpath; these are not shaded. The proxy already provides Jackson 2
+and SLF4J.
+
+IMPORTANT: The filter consumes Kroxylicious's *internal* record model
+(`io.kroxylicious.kafka.common.record.internal.*`) and the generated message classes. There
+is no stability promise on those packages. The version of Kroxylicious the project is built
+against is pinned by the `kroxylicious.version` property (currently *0.25.1*); that pinned
+version must match the Kroxylicious deployment you run. Budget for checking this on every
+proxy upgrade.
+
+Reference the filter from the proxy configuration's `filterDefinitions` list by plugin name
+(the class's simple name, or its fully-qualified name), then add it to the `filters` list of
+each virtual cluster it should apply to:
+
+[source,yaml]
+----
+filterDefinitions:
+  - name: manipulation
+    type: RecordManipulation
+    config:
+      manipulations:
+        - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
+          then:
+            steps:
+              - plugin: InjectHeader
+                config: { key: x-trace-id, value: "00-abc-01" }
+virtualClusters:
+  - name: my-cluster
+    target:
+      cluster: my-ref
+    filters:
+      - manipulation
+    # ...
+----
+
+[#configuration]
+== Configuration reference
+
+The filter's configuration is bound from the proxy configuration file's `config:` key of the
+filter definition. The proxy's configuration parser is strict: unknown keys are rejected at
+startup, as are malformed values, and so are the plugin configurations nested inside the
+filter's own configuration.
+
+[#configuration-top-level]
+=== Top level
+
+[cols="1,3",options="header"]
+|===
+| Key | Meaning
+
+| `manipulations` | _Required._ The list of manipulations, in application order. May be empty (every record passes through unchanged).
+| `onError` | The default <<error-handling,error policy>> for manipulations that do not set one of their own. Always a map: `onError: { policy: fail }`. Defaults to `fail`.
+| `windowSize` | _Optional._ The maximum number of records whose transform is in flight at once, per partition, across the whole pipeline (all steps of all matching manipulations). Integer, must be at least 1. Defaults to `50`.
+| `services` | _Optional._ Named service instances shared by the plugins of this filter definition, created once at startup and closed at shutdown.
+| `resourceControl` | _Optional._ The memory-budget and decode-time cap block; see <<resource-control>>. The documented defaults apply when absent.
+|===
+
+[source,yaml]
+----
+config:
+  windowSize: 50
+  onError: { policy: fail }
+  resourceControl:
+    inflightBudgetBytes: 128Mi
+    decompressedBatchLimitBytes: 64Mi
+    maxRecordsPerBatch: 10000
+    compressionRatio: 4.0
+    outputToInputSizeRatio: 2.0
+  services:
+    - name: registry
+      type: SomeService
+      config:
+        url: https://registry.example.internal
+  manipulations:
+    - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
+      then:
+        steps:
+          - plugin: InjectHeader
+            config: { key: x-trace-id, value: "00-abc-01" }
+----
+
+[#configuration-when]
+=== `when`: which records a manipulation applies to
+
+[cols="1,3",options="header"]
+|===
+| Key | Meaning
+
+| `direction` | _Required._ `INTO_CLUSTER` (produce requests) or `OUT_OF_CLUSTER` (fetch and share-fetch responses).
+| `inTopic` | _Optional._ The topic half of the selection. Absent means all topics. Exactly one of `withName` (exact name), `withNameIn` (a list of names), `withNameMatching` (a regular expression matched against the whole topic name).
+| `clientSubject` | _Optional._ The client-subject half of the selection; absent means all clients, including anonymous ones. Contains `containsPrincipal` with `withType` (the fully-qualified class name of the principal implementation, e.g. `io.kroxylicious.proxy.authentication.User`) and exactly one of `withName`, `withNameIn`, `withNameMatching` (a regular expression matched against the whole principal name).
+|===
+
+[source,yaml]
+----
+when:
+  direction: INTO_CLUSTER
+  inTopic: { withNameMatching: "orders-.*" }
+  clientSubject:
+    containsPrincipal:
+      withType: io.kroxylicious.proxy.authentication.User
+      withNameMatching: "app-.*"
+----
+
+The exact-one-of rule for `inTopic` and for `clientSubject.containsPrincipal` is checked when
+the filter starts; violations fail startup. `clientSubject` never matches anonymous clients:
+a client with no authentication configured has no principals, so no principal criterion holds.
+
+Topic-id resolution (produce v13+ and fetch v13+ identify topics by id when the client used
+a topic id): if the proxy cannot resolve the name for a topic id, the topic is left
+untouched — the failure is counted (`manipulation.name_mapping_failures`), logged, and the
+topic matches no manipulation. Share-fetch always identifies topics by id, so resolution
+always applies there.
+
+[#configuration-then]
+=== `then`: what the manipulation does
+
+[cols="1,3",options="header"]
+|===
+| Key | Meaning
+
+| `compressionType` | _Optional._ Recompress matched batches with this codec: `GZIP`, `SNAPPY`, `LZ4`, `ZSTD`, or `NONE` (force uncompressed). Absent keeps the source compression. Compression type spellings are exact (uppercase). Batch edits are never silently dropped: a batch that cannot be encoded with the edits applied (for example a legacy-format batch) fails the transform rather than dropping the edits.
+| `shiftTimestampBy` | _Optional._ Add this delta to every record's timestamp in matched batches. Spelled as a compact duration like every other duration in the proxy configuration: `d`, `h`, `m`, `s`, `ms`, `μs`/`us`, `ns` units, optional leading `-` (e.g. `5m`, `-1h30m`). Sub-millisecond precision is rejected at startup (timestamps are shifted in whole milliseconds).
+| `steps` | _Optional._ The ordered pipeline of record-scope steps applied to every matched record. May be empty or absent. See <<steps>>.
+| `onError` | _Optional._ The error policy for this manipulation, overriding the filter-wide default for failures of this manipulation. Same map shape as the top-level `onError`.
+|===
+
+A manipulation with no batch edits (`compressionType`, `shiftTimestampBy`) and no steps is an
+all-keep manipulation: matched records pass through byte-for-byte, at zero decode cost. An
+empty `steps` list with a configured batch edit applies only the batch edit.
+
+A legacy-format batch (message format v0/v1, magic < 2) that carries any non-keep edit fails
+the transform — the engine does not understand the legacy format and will not silently drop
+edits. Legacy batches whose edits are all no-ops are copied verbatim. Kafka 4 no longer
+produces v0/v1 batches; this can only arise for older data read from the broker.
+
+[#configuration-steps]
+=== `steps`: the record-axis pipeline
+
+Each entry is a record-scope step:
+
+[cols="1,3",options="header"]
+|===
+| Key | Meaning
+
+| `plugin` | _Required._ The name of the record-scope plugin (its implementation name, by default the class's simple name). Resolved when the filter starts; an unknown name fails startup.
+| `config` | _Optional._ The plugin's own configuration, bound at startup against the plugin's config type. Understood only by that plugin. Absent means the plugin is configured with a null configuration, which a plugin that takes no configuration accepts.
+|===
+
+Steps run in configured order on every matched record. Every step always runs, even after an
+earlier step fails; a step that does not absorb failures returns an incoming failure
+unchanged. Edits compose last-writer-wins for the key, the value and the timestamp, and in
+call order for headers.
+
+[#steps]
+== Built-in plugins
+
+=== InjectHeader
+
+Stamps each record with a statically configured header.
+
+[source,yaml]
+----
+- plugin: InjectHeader
+  config:
+    key: x-trace-id          # required, non-empty
+    value: "00-abc-01"       # required, a static string, encoded as UTF-8
+    replace: last            # first | last (default) | none — what to do when a matching header exists
+    whenAbsent: addLast      # noop | addFirst | addLast (default) — what to do when none exists
+----
+
+* With no `replace`/`whenAbsent` configured, the plugin sets the header: the last existing
+  occurrence is replaced, or a new header is appended when none exists.
+* `replace: none` leaves an existing header untouched (first configured wins);
+  `whenAbsent: noop` only updates an existing header and never adds one.
+* Whether the record already carries the header is tested against the record as seen at
+  this point in the pipeline (with earlier stages' edits applied), not against the record
+  from the wire.
+* The value is encoded as UTF-8; binary header values cannot be expressed.
+
+=== OnError
+
+A decorator that absorbs failures reported by earlier steps in the pipeline.
+
+[source,yaml]
+----
+- plugin: OnError
+  config:
+    on: permanent            # permanent (the default) | any
+    substitute:
+      clearValue: true       # clearKey | clearValue | clearHeaders; at least one must be true
+----
+
+When the pending outcome for the record is a failure whose category matches `on`, the
+configured substitution is applied instead and the failure is absorbed — later steps see the
+substituted record, not the failure. `on: permanent` absorbs only permanent failures;
+dependency failures (a registry, a key service, I/O) are left in place for the configured
+error policy to handle. Use `on: any` to absorb those too. Substituting a step that would
+otherwise fail the partition is the intended way to degrade gracefully per record, e.g.
+clearing the value of a record that cannot be parsed.
+
+=== ApplyTo
+
+Applies a payload-scope step to one record member inside an otherwise record-scope pipeline.
+Payload-scope plugins (currently the JSON plugins) are never addressed directly from
+`steps:`; they are nested in `ApplyTo`, one level deep.
+
+[source,yaml]
+----
+- plugin: ApplyTo
+  config:
+    to: value                # key | value | header(<name>) — the name is an exact, case-sensitive header name
+    absent: skip             # skip (the default) | fail | clear
+    via:                     # required: the payload-scope step to apply
+      plugin: JsonRemoveProperties
+      config: { remove: ["$.card.cvv"] }
+----
+
+* `to`: the key, the value, or every header with the configured exact name
+  (`header(x-trace-id)`). Every occurrence of a duplicated header is transformed.
+* `absent`: what to do when the targeted member is absent — `skip` (keep the record
+  unchanged, the default), `fail` (fail the record, attributed to this step), or `clear`
+  (an absent key or value is left alone; for `header(<name>)` all headers with the name are
+  removed, including null-valued ones).
+* A header with a null value carries no bytes, so it is treated as absent by this step.
+* `via`: the nested plugin must be a payload-scope step; anything else is rejected at
+  startup. `via.config` is bound against the nested plugin's config type at startup;
+  absent means the plugin is configured with a null configuration.
+* Nesting is one level deep: a `via:` plugin cannot itself carry a `via:`.
+* A nested step that returns its argument unchanged leaves the record untouched.
+
+=== JsonRemoveProperties
+
+Removes properties matching configured JSONPath expressions from each JSON payload. Suited to
+redaction — stripping CVVs, tokens or PII before a record leaves a trust boundary. Used as
+the `via:` of an `ApplyTo` step targeting the key, the value, or a header.
+
+[source,yaml]
+----
+via:
+  plugin: JsonRemoveProperties
+  config:
+    remove:                  # required, at least one path; each must start with '$'
+      - $.card.cvv
+      - $.orders[*].token
+----
+
+* Paths are compiled at startup; an invalid path (or one not starting with `$`) fails
+  startup with a message naming the entry.
+* A path that matches nothing is a no-op — at any depth, including a path segment whose
+  shape does not fit the document. Only what matches is removed.
+* Wildcard matches are applied element by element; matched array indices or wildcards
+  delete the element, shrinking the array.
+* A payload that is not JSON fails the step with a message beginning `payload is not JSON`.
+* If nothing was removed, the payload is carried through reference-identical, preserving the
+  fast path (no re-encode).
+
+=== JsonApplyPatch
+
+Applies an RFC 6902 JSON Patch document to each JSON payload. Used as the `via:` of an
+`ApplyTo` step.
+
+[source,yaml]
+----
+via:
+  plugin: JsonApplyPatch
+  config:
+    patch:
+      - { op: replace, path: /card/cvv, value: "***" }
+      - { op: remove, path: /card/verificationToken }
+----
+
+The patch is the RFC 6902 document itself, written as a YAML list of operation objects —
+there is no JSON-in-a-string wrapping. `op` must be one of `add`, `remove`, `replace`,
+`move`, `copy`, `test`; `path` (and `from` for `move`/`copy`) must be an RFC 6901 JSON
+Pointer (`""` addresses the whole document); `value` is required — but may be JSON `null` —
+for `add`, `replace` and `test`. Additional operation members are ignored, as RFC 6902
+specifies.
+
+* The patch is validated once at startup (operation array, known `op`, pointer syntax,
+  required members); any violation fails startup with a message naming the operation's
+  index.
+* The patch is applied strictly, as RFC 6902 defines it. A `test` operation whose value
+  does not match, a pointer that does not resolve, or any other application failure fails
+  the step with a message naming the operation and the pointer; the record then fails under
+  the configured error policy. Note that removing a member that does not exist is a no-op,
+  and RFC 6902 `replace` is strict: the target member must exist.
+* A payload that is not JSON fails the step with a message beginning `payload is not JSON`.
+* A net-zero patch (e.g. replacing a value with itself) changes nothing and preserves the
+  no-re-encode fast path.
+
+[#error-handling]
+== Error handling
+
+Every failure is attributable — to a step (pipeline index and plugin name travel on the
+failure), or to the engine (a decode-time cap trip, an engine failure; never attributable
+to a plugin). A failure unattributable to a step always fails the message, whatever the
+configured policies are.
+
+The `onError` policy in effect for a failure is the one configured on the manipulation the
+failing step was configured in, or the filter-wide default when the step carries none.
+`onError` is always a map with `policy` as the only discriminant; unknown keys, unknown
+policies and unknown values are rejected at startup.
+
+|===
+| Policy | `INTO_CLUSTER` (produce requests) | `OUT_OF_CLUSTER` (fetch and share-fetch responses)
+
+| `fail` (default)
+| The whole message fails: the request is not forwarded, nothing is written back to the client, nothing partial is emitted, and the connection is closed by the proxy. If any partition of a produce request fails with `fail`, the whole request fails even if other partitions would have been answered per another policy.
+| The response is not delivered: the failed message fails, nothing is written to the client, nothing partial is emitted, and the connection is closed by the proxy. Sibling partitions are not delivered either.
+
+| `drop`
+| _Rejected at startup._ Dropping records is only supported for `OUT_OF_CLUSTER`.
+| The record is excised from the batch; the rest of the message delivers normally. The failure is logged and counted.
+
+| `respond`
+| The broker never sees the produce request (KIP-467-style short-circuit). Every partition of the request is answered with an error, fail-closed: any partition whose manipulation failed carries `INVALID_RECORD` (permanent) with one `recordErrors` entry naming the position of the offending record _within its batch_ (0-based, in wire order, plus the failure message), or `UNKNOWN_SERVER_ERROR` when the failure was a dependency failure (no `recordErrors`; the broker never saw the request and the client may retry). Partitions whose manipulation did not fail carry `INVALID_RECORD` when any failure in the request is permanent, or `UNKNOWN_SERVER_ERROR` when every failure was a dependency failure. `recordErrors` requires produce v8+; it is silently absent on earlier versions.
+| Each failed partition is rewritten in place with no records (`records=null`) and an error code: `INVALID_RECORD` for a permanent failure, `UNKNOWN_SERVER_ERROR` for a dependency failure. Sibling partitions deliver normally.
+
+| `passthrough`
+| The record is forwarded untouched; the failure is logged (WARN) and counted. Never the default.
+| The record is forwarded untouched; the failure is logged (WARN) and counted. Never the default.
+|===
+
+Notes:
+
+* The `OnError` plugin absorbs failures _before_ the terminal policy sees them (see
+  <<steps>>); the first absorber in step order wins and the record proceeds down the
+  pipeline with the substitution applied. Failures absorbed by the terminal policy
+  (`passthrough`, `drop`) are logged and counted; failures absorbed by an `OnError` step
+  are visible to later steps as ordinary edits.
+* `passthrough` is explicit opt-in; no path silently passes a failed record through.
+* Under `respond`, Java clients do not expose `recordErrors`; clients observe the partition
+  error codes — `InvalidRecordException` (permanent) or `UnknownServerException`
+  (dependency, retriable). Fetch-side, clients observe the partition error codes on the
+  affected partitions; sibling partitions are unaffected.
+* Decode-time cap trips (see <<resource-control>>) are engine failures, never attributable
+  to a step, and always behave as `fail` — even under `onError: passthrough`.
+* Every failure is logged at WARN with `topic`, `partition`, `direction`, `policy`,
+  `category` (`permanent` or `dependency`), `stepIndex` and `plugin`, and counted with
+  `manipulation.errors{policy,category,...}` (see <<metrics>>).
+
+=== Example: degrade to a client-visible error instead of a connection drop
+
+[source,yaml]
+----
+manipulations:
+  - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
+    then:
+      onError: { policy: respond }
+      steps:
+        - plugin: ApplyTo
+          config:
+            to: value
+            via:
+              plugin: JsonRemoveProperties
+              config: { remove: ["$.card.cvv"] }
+----
+
+A record whose value is not JSON fails this manipulation; under `respond`, the producing
+client receives a produce response with `INVALID_RECORD` for the guilty partition (and
+`INVALID_RECORD` on the other partitions of the request) instead of having its connection
+closed and receiving no response at all.
+
+[#resource-control]
+== Resource control: the memory budget and decode-time caps
+
+The filter bounds the memory attributable to record processing in two layers. Plugins never
+see either layer.
+
+=== Layer A: the inflight budget
+
+A process-wide, byte-denominated permit pool per filter definition, shared by every
+connection that uses the filter definition. A message that matches a manipulation is admitted
+only after reserving an estimated number of bytes; the reservation covers the decode, the
+transform and the encode of the message. Messages that match no manipulation are never
+charged.
+
+* Reservation estimate: per message, each batch in every partition reserves `compressed size × compressionRatio` (compressed batches; the compressed size is known without decoding) or its exact size (uncompressed batches). The total is then multiplied by `outputToInputSizeRatio` to cover the encoded output. Estimation is deliberately approximate and saturating: the bound that matters is `Σ reservations ≤ budget`.
+* The reservation is acquired before any work begins and is released when the whole
+  operation — transformation *and* forwarding alike — completes, on success and on every
+  failure path.
+* When the budget is exhausted, the returned future does not complete yet; the proxy pauses
+  reading from the client (or the broker) via its deferred-stage machinery until capacity is
+  released. Over-subscription therefore manifests as client throttling, never as a failed
+  record and never as unbounded heap growth.
+* A message larger than the whole pool is admitted once the pool is genuinely idle — it will
+  be processed, but only when nothing else is using the budget (in effect, serialized). It is
+  never rejected for being too big.
+* If a reservation has not been granted within the proxy's deferred-stage timeout (~20 s),
+  the connection is closed. Persistent budget pressure is a capacity problem; see
+  <<sizing>>.
+
+=== Layer B: decode-time caps
+
+Each batch decodes under a hard cap, enforced as the batch is read, before the offending
+bytes are materialized:
+
+* `decompressedBatchLimitBytes`: the maximum decompressed record bytes materialized from
+  one batch. A batch that exceeds the cap fails the transform immediately with a
+  `DecompressionLimitException`.
+* `maxRecordsPerBatch`: the maximum number of records a batch may declare or contain. A
+  batch over the cap fails the transform.
+
+Exceeding either cap is a fail-closed condition: the transform is aborted before the
+offending bytes are materialized, no partial output is produced, the failure is unattributable
+to any step and the message fails with `fail` semantics — even under `onError: passthrough`.
+This is the backstop against decompression bombs, including a single giant record with an
+attacker-controlled size declaration.
+
+=== Configuration keys
+
+[cols="1,1,2,3",options="header"]
+|===
+| Key | Default | Must | Meaning
+
+| `inflightBudgetBytes` | `128Mi` | ≥ 1 byte | The process-wide inflight budget for record processing (Layer A).
+| `decompressedBatchLimitBytes` | `64Mi` | ≥ 1 byte | Per-batch cap on decompressed record bytes (Layer B).
+| `maxRecordsPerBatch` | `10000` | ≥ 1 | Per-batch cap on records (Layer B).
+| `compressionRatio` | `4.0` | ≥ 1, finite | Reservation factor for compressed batches: `compressedSize × compressionRatio` covers the decode. Snappy, LZ4 and ZSTD on JSON-ish payloads typically expand 3–5×.
+| `outputToInputSizeRatio` | `2.0` | ≥ 1, finite | Multiplier applied to the decode-side estimate (after `compressionRatio`) to cover the encoded output, e.g. recompression growth. Multiplies the decode-side estimate, not the raw wire bytes.
+|===
+
+=== Byte-size format
+
+Sizes are compact binary sizes — whole numbers and powers of 1024 only, e.g. `512B`,
+`512Ki`, `128Mi`, `1Gi`, `1Ti`. Decimal fractions (`0.5Mi`), raw byte counts (`134217728`)
+and SI units (`MB`) are rejected.
+
+[#sizing]
+=== Sizing the budget
+
+Start with the defaults. Observe the budget metrics (see <<metrics>>) and adjust:
+
+* `manipulation.budget.permits_held` pinned at the configured limit while
+  `manipulation.budget.waiters` is consistently above zero: the budget is too small for
+  your current load (or that is exactly how you want the proxy to signal the load by
+  throttling). Either raise `inflightBudgetBytes` — provided the proxy has heap headroom at
+  the cost of the rest of its working set — or narrow which topics the manipulations match.
+  Unmatched traffic is never charged, so narrowing the match is the cheaper lever when only
+  some topics need rewriting.
+* `manipulation.budget.acquire_wait` percentiles approaching the proxy's deferred-stage
+  timeout (~20 s): connections will start being closed before a reservation is granted.
+  Treat this as a capacity problem: raise the budget, add proxy capacity, or reduce
+  record sizes.
+* `permits_held` never approaches the limit: the budget is not the constraint; no tuning
+  needed.
+* When to lower the budget: when the proxy is under memory pressure and record processing
+  is a significant resident-set contributor. Lowering caps record-processing memory at the
+  price of throttling. Do not set the budget below your largest expected message — such
+  messages are still processed, but only ever on an idle pool.
+* `compressionRatio`: raise it if your typical compressed→decompressed expansion exceeds
+  the configured factor (very compressible payloads expand > 5×). Under-reservation does
+  not cause incorrect processing — the decode caps are the backstop — it only makes the
+  throttle less faithful, so a message may consume more heap than its reservation suggested.
+* `outputToInputSizeRatio`: raise it if you recompress into a codec that expands (e.g.
+  forcing `NONE` on a compressed batch also decompresses it). Defaults are sensible for
+  same-codec recompression.
+* `decompressedBatchLimitBytes`: set above the largest batch you legitimately expect
+  (fetch responses can carry up to `fetch.max.bytes` per partition). Too low ⇒ legitimate
+  traffic fails with `DecompressionLimitException` (fail-closed). Too high ⇒ a hostile batch
+  may allocate up to the cap before failing. Default is 64 MiB.
+* `maxRecordsPerBatch`: set above the largest batch by record count you legitimately
+  expect. Too low ⇒ legitimate traffic fails.
+* `windowSize` (top level, default 50): bounds the engine's in-flight records per partition
+  transform, not the Layer A budget. Raise only if measurement shows the window throttling
+  within a partition; lower it to bound memory more tightly at the cost of serializing
+  within a partition. It does not multiply across connections.
+
+[#metrics]
+== Metrics
+
+All meters are registered on the micrometer global registry, which the proxy exports on its
+Prometheus management endpoint when `management.endpoints.prometheus: {}` is configured
+(names are translated to Prometheus conventions, e.g. counters acquire a `_total` suffix
+depending on the registry version).
+
+[cols="1,1,3",options="header"]
+|===
+| Name | Type | Meaning and labels
+
+| `manipulation.records` | counter | Records processed by the pipeline. Labels: `virtual_cluster`, `direction` (`INTO_CLUSTER`/`OUT_OF_CLUSTER`).
+| `manipulation.errors` | counter | Failures observed while applying manipulations. Incremented once per record absorbed by the terminal policy (`passthrough`/`drop`) and once per failed partition under `fail`/`respond`. Labels: `virtual_cluster`, `direction`, `policy` (`fail`/`drop`/`respond`/`passthrough`), `category` (`permanent`/`dependency`). A failure absorbed by an `OnError` step is not counted.
+| `manipulation.name_mapping_failures` | counter | Topic-id → topic-name resolution failures (produce v13+, fetch v13+); the affected topics are left untouched. Labels: `virtual_cluster`, `direction`.
+| `manipulation.budget.permits_held` | gauge | Bytes currently reserved from the inflight budget. May go temporarily negative while an oversized reservation (larger than the pool) is outstanding.
+| `manipulation.budget.waiters` | gauge | Acquisitions queued and waiting for capacity in the inflight budget.
+| `manipulation.budget.acquire_wait` | timer | How long acquisitions that could not be served immediately waited before being granted.
+| `manipulation.budget.releases` | counter | The number of times a permit was released to the budget.
+|===
+
+[#startup-validation]
+== What is validated at startup
+
+The filter fails fast at startup rather than at first record. Startup (or configuration
+binding) is rejected for, among other things:
+
+* unknown keys anywhere in the filter's configuration (the proxy's parser rejects unknown
+  properties), malformed durations, malformed byte sizes, unknown enum values;
+* a manipulation whose `when` direction × effective `onError` policy is illegal (`drop`
+  with `INTO_CLUSTER`), or an unknown policy value;
+* `windowSize` < 1; `resourceControl` values below the floors above, or non-finite ratios;
+* `shiftTimestampBy` with sub-millisecond precision;
+* duplicate service names; a service that fails to be created (services created so far are
+  closed before startup fails);
+* a step whose plugin is unknown, fails to configure, or returns a null transform;
+* an `ApplyTo` step whose `via` plugin is not a payload-scope step (record-scope plugins cannot be
+  nested) or whose `via.plugin` is unknown;
+* `header(<name>)` targets that are empty, nested, or malformed; `to`/`absent` spellings
+  other than the documented enums;
+* plugin-specific validation, e.g. `InjectHeader`'s missing `key`/`value` or unknown
+  `replace`/`whenAbsent`; `OnError`'s missing/empty `substitute`; `JsonRemoveProperties`'
+  empty `remove` list, paths not starting with `$`, or invalid JSONPath; `JsonApplyPatch`'s
+  operation list, unknown `op`, invalid pointers, or missing required members;
+* `when.inTopic` and `clientSubject.containsPrincipal` with not exactly one of
+  `withName`/`withNameIn`/`withNameMatching`.
+
+A configuration that passes startup still fails deterministically per record if a plugin
+declines a record at run time — see <<error-handling>>.
+
+[#examples]
+== Complete examples
+
+=== Redact card data leaving the cluster, stamp requests entering
+
+[source,yaml]
+----
+filterDefinitions:
+  - name: manipulation
+    type: RecordManipulation
+    config:
+      onError: { policy: fail }
+      manipulations:
+        # Mask CVV in a JSON value before it leaves the cluster
+        - when: { direction: OUT_OF_CLUSTER, inTopic: { withName: card-transactions } }
+          then:
+            steps:
+              - plugin: ApplyTo
+                config:
+                  to: value
+                  absent: skip
+                  via:
+                    plugin: JsonRemoveProperties
+                    config: { remove: ["$.card.cvv"] }
+        # Stamp an ingress marker on records entering the cluster
+        - when: { direction: INTO_CLUSTER, inTopic: { withNameIn: [orders, payments] } }
+          then:
+            steps:
+              - plugin: InjectHeader
+                config: { key: x-received-by, value: "edge-proxy" }
+virtualClusters:
+  - name: my-cluster
+    target:
+      cluster: my-ref
+    filters:
+      - manipulation
+----
+
+=== Clear a bad value rather than fail the partition
+
+[source,yaml]
+----
+manipulations:
+  - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
+    then:
+      # default policy: fail — but the OnError step absorbs the failure first,
+      # so a non-JSON record loses its value instead of failing the partition
+      steps:
+        - plugin: ApplyTo
+          config:
+            to: value
+            via:
+              plugin: JsonRemoveProperties
+              config: { remove: ["$.secret"] }
+        - plugin: OnError                # a later step sees the substituted record, not the failure
+          config:
+            on: permanent
+            substitute: { clearValue: true }
+----
