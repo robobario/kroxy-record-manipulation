@@ -19,6 +19,12 @@ the import-order/format checks. To fix formatting and imports automatically:
 mvn formatter:format impsort:sort
 ```
 
+To build or test a single module (e.g. `mvn -pl manipulation-records test`), add `-am`
+(also-make) or run a full `mvn install` first. Without the reactor, Maven resolves sibling
+modules' `SNAPSHOT` jars from the local repository — which can be stale or even truncated
+(jars containing only `META-INF/maven` entries have been observed), failing later with
+confusing "Unknown plugin instance" or class-not-found errors far from the real cause.
+
 ## Conventions
 
 - **License headers.** Every new source file needs the header from `etc/license.txt`.
