@@ -607,21 +607,25 @@ contract (§3 principle 6): attribution guarantees (step index + plugin name tra
 double-check and a rollback hand-back), FIFO waiter queue, oversized-item
 rule (admit an item only when the pool is genuinely idle), grants complete wherever
 release happens (callers marshal onto the assembly executor), idempotent release;
-no true-up in v1 (generous multiplier, Layer B as the backstop). **Layer A**: filter
-acquires a saturating per-batch estimate (compressed × decompressionMultiplier, uncompressed
-exact, × expansionMultiplier) per message before work begins, releases in `whenComplete`
+no true-up in v1 (generous ratio, Layer B as the backstop). **Layer A**: filter
+acquires a saturating per-batch estimate (compressed × compressionRatio, uncompressed
+exact, × outputToInputSizeRatio) per message before work begins, releases in `whenComplete`
 around the whole operation (including forwarding) — enforcing via the existing
 `handleDeferredStage` autoRead pause = client throttle. Unmatched messages are never charged.
-**Layer B**: caps at decode time enforced during streaming decode (`maxDecompressedBatchBytes`,
-default 64 MiB; `maxRecordsPerBatch`, default 10,000) rather than by wrapping `recordInputStream`
-— upstream `iterator()` materializes the whole decompressed list inside the call, so a wrapped
-stream would be both too late and a double decompression; the streaming path bounds decode as it
-is read, for compressed and uncompressed batches alike. Exceeding ⇒ the transform fails fast with
+**Layer B**: caps at decode time enforced by a bounded decoder (`maxDecompressedBatchBytes`,
+default 64 MiB; `maxRecordsPerBatch`, default 10,000). Each record's declared size is checked against
+the remaining byte budget *before* any buffer proportional to it is allocated, so a decompression bomb —
+up to one giant record with an attacker-controlled size varint — fails with `DecompressionLimitException`
+before the bytes that would exhaust the heap are materialized; legacy compressed batches are pre-flighted
+the same way. (An earlier "CountingLimitInputStream on `recordInputStream`" approach, and a streaming
+count that catches the bomb only after per-record allocation, were both insufficient: upstream
+`DefaultRecord.readFrom` allocates from the declared size *before* reading payload.)
+Exceeding ⇒ the transform fails fast with
 `DecompressionLimitException` (unattributable ⇒ `fail` semantics, even under `onError: passthrough`).
 **Layer C**: deferred (issue-gate fix already landed in P2; engine-level acquisition in `openNext`
 via `TransformOptions.budget` not implemented — it was marked stretch, may defer).
 Config block `resourceControl: { inflightBudgetBytes, decompressedBatchLimitBytes,
-maxRecordsPerBatch, decompressionMultiplier, expansionMultiplier }` — `perConnectionBudgetBytes`
+maxRecordsPerBatch, compressionRatio, outputToInputSizeRatio }` — `perConnectionBudgetBytes`
 is deliberately absent in 0.1.0 (unknown keys are rejected at binding; global FIFO only, nested
 per-connection acquisition deferred). Sizes are compact binary sizes (`512Ki`, `128Mi`, `1Gi`) —
 the proxy has no byte-size type. One process-wide instance, created by the filter factory.

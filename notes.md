@@ -493,10 +493,10 @@ Dated 2026-12-10. The inflight byte budget is in: `manipulation-budget` (the poo
   short-circuit, by attaching `whenComplete(permit::close)` to the whole body — the gotcha the allocation sketch
   warned about. After acquisition the continuation hops onto the assembly executor (`thenComposeAsync`), so
   record work never runs on a releasing waiter's thread. Charge per message: `Σ over batches
-  saturating(size × (compressed ? decompressionMultiplier : 1)) × expansionMultiplier` — uncompressed batches
+  saturating(size × (compressed ? compressionRatio : 1)) × outputToInputSizeRatio` — uncompressed batches
   reserve their exact size. Estimate saturates at `Long.MAX_VALUE` rather than overflowing. One deviation from
   the sketch: the per-batch compressed-vs-uncompressed refinement (the sketch multiplies everything by the
-  decompression multiplier), so big uncompressed messages aren't over-throttled 4×.
+  compression ratio), so big uncompressed messages aren't over-throttled 4×.
 - **Layer B — decode-time caps, implemented without `recordInputStream`.** The allocation sketch wrapped
   `recordInputStream` in a counting stream. That doesn't work here: upstream `DefaultRecordBatch.iterator()`
   (which `BatchViewImpl` used to call) materializes the *entire* decompressed record list inside `iterator()` —
@@ -511,10 +511,10 @@ Dated 2026-12-10. The inflight byte budget is in: `manipulation-budget` (the poo
   left unchanged per the plan (accounted for by the decode-time cap).
 - **Config — `resourceControl:` block** (`RecordManipulationConfig.resourceControl`):
   `inflightBudgetBytes` (default 128Mi), `decompressedBatchLimitBytes` (64Mi), `maxRecordsPerBatch` (10000),
-  `decompressionMultiplier` (4.0), `expansionMultiplier` (2.0). Sizes are **compact binary sizes** (`512Ki`,
+  `compressionRatio` (4.0), `outputToInputSizeRatio` (2.0). Sizes are **compact binary sizes** (`512Ki`,
   `128Mi`, `1Gi`, `1Ti`, `512B`; whole numbers only; raw byte counts, fractional sizes, SI units, lowercase
   units and overflowing amounts all rejected at binding with guidance) — the proxy has no byte-size type, only
-  its compact duration spelling, so this parser (`ByteSizes`) is deliberately single-spelled. Multipliers must
+  its compact duration spelling, so this parser (`ByteSizes`) is deliberately single-spelled. Ratios must
   be finite and ≥ 1 (NaN rejected via the negated comparison). `perConnectionBudgetBytes` is **not** in this
   release (unknown keys are rejected at binding): global FIFO only; per-connection fairness is deferred — the
   nested-acquisition arrangement from the allocation sketch, to be picked up if one hot client ever monopolises
@@ -544,3 +544,34 @@ Dated 2026-12-10. The inflight byte budget is in: `manipulation-budget` (the poo
 - **Points of contact with P8/P10.** The failure from Layer B is unattributable (engine, not step) →
   `ErrorPolicy.fail()` regardless of configured policy — deliberate and consistent with P8's
   unattributable-failure rule. `TransformOptions` gained the two caps (additive, japicmp-safe).
+
+## 8. Hard decode-time cap — no allocation beyond the cap, ever (2026-12-10)
+
+Dated 2026-12-10. A review of P9 Layer B caught a real gap: the decode-time caps bounded the *accumulated*
+bytes across a batch's records (trip when the running total passes the cap), but not the allocation of a single
+record *during* decompression. Upstream `DefaultRecord.readFrom(InputStream)` does
+`ByteBuffer.allocate(sizeOfBodyInBytes)` where the size comes straight from the (untrusted) record size varint —
+up to ~2 GiB — before reading a single payload byte. A single-record bomb (tiny compressed payload, one record
+declaring a huge body) therefore allocated first and failed after the fact, typically as `OutOfMemoryError`, not
+even a clean `DecompressionLimitException`. A `CountingLimitInputStream` on `recordInputStream` would not have
+closed this either: it bounds bytes consumed as they are read, not the allocation decision made from the declared
+size before any bytes are read.
+
+- **v2 batches** are now decoded by `RecordStreamDecoder`, a bounded decode loop: read the size varint → check it
+  against the *remaining* byte budget → only then allocate the record body (prefix + body, varint rebuilt for
+  upstream's public `readFrom(ByteBuffer, …)`, which re-validates the frame framing for free). End-of-stream checks
+  mirror upstream's iterators (premature EOF ⇒ `InvalidRecordException`; trailing bytes after the declared count ⇒
+  `InvalidRecordException`). Every allocation proportional to record data is therefore ≤ the remaining budget, and
+  nothing beyond the cap — not even one record — is ever materialized. Compressed and uncompressed alike.
+- **Legacy (magic < V2) compressed batches** get a pre-flight pass: the outer wrapper's value bytes are
+  decompressed through a read-and-discard loop with an 8 KiB scratch and a hard byte limit, before the real
+  (counting) decode runs. A legacy bomb fails on the pre-flight, before any allocation proportional to its contents.
+- **Tests.** A splice-shaped attack test corrupts a valid batch so its record declares ~1 GB; the transform fails
+  with `DecompressionLimitException` naming the declared size — it never materializes the buffer (an allocation-first
+  implementation would die as `OutOfMemoryError`). Decode-time cap, record-count cap, control-batch exemption,
+  byte-exactness parity (resolve() ≡ encoder) and the full P2/P3 suites stay green through the rewrite.
+- **Encoder's `decompressedBlock`** (the documented double decompression) is now provably bounded by the cap: its
+  input is the same compressed bytes the decoder just bounded; unchanged per the plan's follow-up note.
+- **Still unbounded by these caps:** allocations a plugin performs inside a step (e.g. a Jackson tree build for a
+  64 MiB JSON value). That is the event-loop/CPU-exposure risk recorded in the plan's §7 risks — explicitly deferred,
+  not part of this fix.
