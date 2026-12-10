@@ -6,6 +6,7 @@
 
 package io.github.tombentley.kroxylicious.manipulation.records;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.CompletableFuture;
@@ -17,10 +18,12 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import io.kroxylicious.kafka.common.compress.Compression;
+import io.kroxylicious.kafka.common.record.internal.DefaultRecordBatch;
 import io.kroxylicious.kafka.common.record.internal.MemoryRecords;
 import io.kroxylicious.kafka.common.record.internal.MutableRecordBatch;
 import io.kroxylicious.kafka.common.record.internal.SimpleRecord;
 import io.kroxylicious.kafka.common.utils.ByteBufferOutputStream;
+import io.kroxylicious.kafka.common.utils.ByteUtils;
 import io.kroxylicious.testing.filter.record.RecordTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,7 +68,7 @@ class DecodeLimitTest {
                 (batch, record) -> CompletableFuture.completedFuture(RecordEdit.keep()),
                 newBuffer(), options(4, 2L * 1024 * 1024, 100));
 
-        assertLimitExceeded(stage, "decodes more than");
+        assertLimitExceeded(stage, "decompressed");
     }
 
     @Test
@@ -81,6 +84,41 @@ class DecodeLimitTest {
                 newBuffer(), options(4, 2L * 1024 * 1024, 100)));
 
         assertThat(actual.buffer().remaining()).isPositive();
+    }
+
+    @Test
+    void recordDeclaringGiganticBodyIsRefusedBeforeAnyAllocation() {
+        // A valid batch is corrupted so its single record declares ~1 GB in the size varint. The bounded decoder
+        // reads that varint, finds it exceeds the remaining budget, and fails — no buffer proportional to the
+        // declared size is ever allocated (an allocation-first implementation would die as OutOfMemoryError).
+        MemoryRecords valid = MemoryRecords.withRecords(0L, Compression.NONE,
+                new SimpleRecord(100L, "k".getBytes(StandardCharsets.UTF_8), "tiny".getBytes(StandardCharsets.UTF_8)));
+
+        int offset = DefaultRecordBatch.RECORD_BATCH_OVERHEAD;
+        ByteBuffer source = valid.buffer().duplicate();
+        ByteBuffer dup = source.duplicate();
+        dup.position(offset);
+        int originalSize = ByteUtils.readVarint(dup);
+        int originalVarintLength = ByteUtils.sizeOfVarint(originalSize);
+
+        int attackedSize = 1_000_000_000;
+        int attackedPrefix = ByteUtils.sizeOfVarint(attackedSize);
+        ByteBuffer spliced = ByteBuffer.allocate(source.remaining() - originalVarintLength + attackedPrefix);
+        byte[] header = new byte[offset];
+        source.get(header);
+        spliced.put(header);
+        ByteUtils.writeVarint(attackedSize, spliced);
+        ByteBuffer rest = source.slice();
+        rest.position(originalVarintLength);
+        spliced.put(rest);
+        spliced.flip();
+        MemoryRecords attacked = MemoryRecords.readableRecords(spliced);
+
+        CompletionStage<MemoryRecords> stage = RecordFrames.of(attacked).applyAsync(
+                (batch, record) -> CompletableFuture.completedFuture(RecordEdit.keep()),
+                newBuffer(), options(4, 2L * 1024 * 1024, 100));
+
+        assertLimitExceeded(stage, "declares a record of");
     }
 
     @Test
