@@ -563,7 +563,7 @@ config bind, direction/topic/subject/predicate matching, passthrough byte-equali
 null-records fetch partition passthrough, name-mapping failure passthrough, unsupported
 config rejected at startup, produce/fetch/share-fetch paths.
 
-**P7 — The fold: pipelines of stages** (`manipulation-filter`, `manipulation-spi`, `test-plugins`).
+**P7 — The fold: pipelines of stages** (`manipulation-filter`, `manipulation-spi`, `test-plugins`). *Landed* — commit `9e5e48f`.
 `StageInputImpl` (resolved() rebuilt on edit change), fold construction (per-record,
 config order, `StepFailure` propagation, drop-on-produce rejected at the fold boundary),
 single window slot per record across stages, attribution (step index + plugin name), the
