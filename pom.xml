@@ -110,7 +110,9 @@
         <skipTests>false</skipTests>
         <skipITs>${skipTests}</skipITs>
         <!-- api-compat profile: set to false only in the modules that publish a public API
-             (manipulation-records, manipulation-spi, manipulation-payload-spi). -->
+             (manipulation-records, manipulation-spi, manipulation-payload-spi). The reference
+             version is resolved in CI (see .github/workflows/ci.yml and
+             docs/spi-compatibility.adoc); it is deliberately not a property pinned in this pom. -->
         <api.compat.skip>true</api.compat.skip>
     </properties>
 
@@ -658,12 +660,17 @@
     <profiles>
         <!--
             API-compatibility check for the published API modules (records, spi, payload-spi), against the last
-            released artifact. There is no released artifact to compare against until 0.1.0 is published, so this
-            activates only when -Dapi.compat.reference.version=<released-version> is passed; CI passes it from
-            0.1.0 onwards. Until then the build behaves as if the check did not exist. Once active, an API break
-            fails the build. Pass the last released version, never the project's own version — same-version
-            references silently degenerate to comparing the build against itself. Modules without an API (no jar,
-            or empty jar) are skipped via api.compat.skip=true, which only the API modules opt out of.
+            released artifact. Activates only when -Dapi.compat.reference.version=<released-version> is passed;
+            CI passes it whenever a release exists (see the api-compat-reference job in
+            .github/workflows/ci.yml and docs/spi-compatibility.adoc). There is nothing to compare against
+            until 0.1.0 is published, so the check is inert until then. Once active, a binary-incompatible
+            change fails the build unconditionally, and the semantic-versioning analysis applies to the 0.x
+            line as it would post-1.0 (breakBuildBasedOnSemanticVersioningForMajorVersionZero). The reference
+            must be the last released version, never the project's own version — same-version references
+            silently degenerate to comparing the build against itself. To run it locally:
+            mvn -B -ntp verify -Dapi.compat.reference.version=<last released>
+            Modules without an API (no jar, or empty jar) are skipped via api.compat.skip=true, which only the
+            API modules opt out of.
         -->
         <profile>
             <id>api-compat</id>
@@ -689,8 +696,9 @@
                             </oldVersion>
                             <parameter>
                                 <accessModifier>public</accessModifier>
-                                <breakBuildBasedOnSemanticVersioningForMajorVersionZero>true</breakBuildBasedOnSemanticVersioningForMajorVersionZero>
                                 <breakBuildOnBinaryIncompatibleModifications>true</breakBuildOnBinaryIncompatibleModifications>
+                                <breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
+                                <breakBuildBasedOnSemanticVersioningForMajorVersionZero>true</breakBuildBasedOnSemanticVersioningForMajorVersionZero>
                             </parameter>
                         </configuration>
                         <executions>

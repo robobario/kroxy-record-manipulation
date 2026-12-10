@@ -46,6 +46,9 @@ version must match (or be compatible with) the Kroxylicious deployment you run.
 - [Plugin-author guide](docs/plugin-author-guide.adoc) — how to build record-scope and
   payload-scope plugins: lifecycle, threading, error semantics, the zero-marshalling
   rule, packaging and testing.
+- [SPI compatibility policy](docs/spi-compatibility.adoc) — the semver policy for the
+  three published API modules, what counts as additive, and how the japicmp gate in CI
+  enforces it.
 
 ## Build
 

@@ -21,8 +21,27 @@ permissions:
   contents: read
 
 jobs:
+  api-compat-reference:
+    name: Resolve last released version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          # Tags are needed to find the last release (see etc/resolve-api-compat-reference-version.sh)
+          fetch-depth: 0
+
+      - name: Resolve the last released version
+        id: resolve
+        run: |
+          version=$(etc/resolve-api-compat-reference-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and verify
+    needs: api-compat-reference
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository
@@ -42,4 +61,13 @@ jobs:
           restore-keys: maven-
 
       - name: Build and verify
-        run: mvn -B -ntp verify
+        env:
+          API_COMPAT_REFERENCE_VERSION: ${{ needs.api-compat-reference.outputs.version }}
+        run: |
+          if [ -n "${API_COMPAT_REFERENCE_VERSION}" ]; then
+            echo "API-compat gate active: comparing against the last release (${API_COMPAT_REFERENCE_VERSION})"
+            mvn -B -ntp verify -Dapi.compat.reference.version="${API_COMPAT_REFERENCE_VERSION}"
+          else
+            echo "API-compat gate inactive: no released version yet"
+            mvn -B -ntp verify
+          fi
