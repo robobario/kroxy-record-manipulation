@@ -63,7 +63,7 @@ class RecordManipulationConfigBindingTest {
                           withName: alice
                     then:
                       compressionType: ZSTD
-                      shiftTimestampBy: PT5M
+                      shiftTimestampBy: 5m
                       steps: []
                       onError: { policy: drop }
                 """);
@@ -108,27 +108,38 @@ class RecordManipulationConfigBindingTest {
     }
 
     @Test
-    void bindsBothSpellingsOfShiftTimestampBy() throws IOException {
-        var iso = bind("""
-                manipulations:
-                  - when: { direction: INTO_CLUSTER }
-                    then: { shiftTimestampBy: PT5M }
-                """);
-        assertThat(iso.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
-
-        var compact = bind("""
+    void bindsCompactDurationSpellingsOfShiftTimestampBy() throws IOException {
+        // same compact duration format the proxy uses everywhere else (e.g. 5m, 1h30m)
+        var minutes = bind("""
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
                     then: { shiftTimestampBy: 5m }
                 """);
-        assertThat(compact.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
+        assertThat(minutes.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(5));
+
+        var compound = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: 1h30m }
+                """);
+        assertThat(compound.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(90));
 
         var negative = bind("""
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
-                    then: { shiftTimestampBy: -PT1H30M }
+                    then: { shiftTimestampBy: -1h30m }
                 """);
         assertThat(negative.manipulations().get(0).then().shiftTimestampBy()).isEqualTo(Duration.ofMinutes(-90));
+    }
+
+    @Test
+    void rejectsIso8601SpellingOfShiftTimestampBy() {
+        // deliberately unsupported: one duration spelling across the proxy's config, no niceties
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then: { shiftTimestampBy: PT5M }
+                """, "Expected a string time duration");
     }
 
     @Test
@@ -137,7 +148,7 @@ class RecordManipulationConfigBindingTest {
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
                     then: { shiftTimestampBy: "" }
-                """, "ISO-8601");
+                """, "Expected a string time duration");
     }
 
     @Test
@@ -146,7 +157,7 @@ class RecordManipulationConfigBindingTest {
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
                     then: { shiftTimestampBy: soon }
-                """, "ISO-8601");
+                """, "Expected a string time duration");
     }
 
     @Test

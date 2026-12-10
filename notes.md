@@ -275,9 +275,11 @@ record of intent, this deviation is worth reconciling there.
   `drop` × `INTO_CLUSTER` rejected. The remaining policy machinery (respond/passthrough application, KIP-467)
   is P8; `manipulation.errors` already fires with `policy`/`category` tags on the encode fail-closed path.
 - **`shiftTimestampBy` Duration binding**: the proxy's config parser only binds kroxylicious's compact form
-  (`5m`, `1h30m`); the plan's `PT5M` example would not parse. `Then.shiftTimestampBy` therefore uses a small
-  lenient deserializer accepting ISO-8601 *and* the compact form. Sub-millisecond shifts are rejected at startup
-  (engine shifts whole milliseconds).
+  (`5m`, `1h30m`); the plan's `PT5M` example would not parse. Per Tom's call (2026-12-10): Durations use exactly
+  the proxy's compact format and nothing else — supporting ISO-8601 here and nowhere else would be more
+  confusing, not less. `Then.shiftTimestampBy` is therefore a plain `java.time.Duration` bound by the proxy's
+  `DurationSerde` unchanged; ISO-8601 input is rejected like any other invalid duration. Sub-millisecond shifts
+  are rejected at startup (engine shifts whole milliseconds). The plan's `PT5M` example is to be read as `5m`.
 - **Metrics scaffolding** (micrometer, `provided` scope — the proxy supplies it): `manipulation.records`
   (`virtual_cluster`, `direction`; counts records admitted to the pipeline once per record per matched
   partition, regardless of manipulation count), `manipulation.errors` (adds `policy`, `category`), and

@@ -34,7 +34,7 @@ class PluginDiscoveryTest {
                       onError: { policy: respond }
                       manipulations:
                         - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
-                          then: { compressionType: ZSTD, shiftTimestampBy: PT5M, steps: [] }
+                          then: { compressionType: ZSTD, shiftTimestampBy: 5m, steps: [] }
                 defaultFilters: [ manipulate ]
                 virtualClusters:
                   - name: default

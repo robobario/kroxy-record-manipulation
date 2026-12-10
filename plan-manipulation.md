@@ -314,7 +314,7 @@ config:
     - when: { direction: INTO_CLUSTER, inTopic: { withName: orders } }
       then:
         compressionType: ZSTD        # batch axis — wired or rejected at startup, never silently dropped
-        shiftTimestampBy: PT5M
+        shiftTimestampBy: 5m
         steps:                       # record axis — ordered fold
           - plugin: InjectHeader
             config: { key: x-trace-id, value: "00-abc-01" }
@@ -537,9 +537,9 @@ consistent across the three paths — fix the investigation's ShareFetch-only ha
 pristine copy; control batches untouched; `RecordManipulationFilter` constructs the
 engine with an explicit `windowSize` from config (default 50), not a hardcoded value.
 Metrics scaffolding (`manipulation.records`, `manipulation.errors` — see P8).
-The `shiftTimestampBy` Duration accepts ISO-8601 and the proxy's compact shorthand
-(lenient deserializer — the proxy's own parser binds only the compact form, so the
-`PT5M` spelling above needed that). The executor is taken in `createFilter`, not
+`shiftTimestampBy` uses the proxy's compact duration spelling (`5m`) and nothing
+else — one duration format across the proxy's config; ISO-8601 input is rejected.
+The executor is taken in `createFilter`, not
 `initialize` (the initialize-time context carries no dispatch executor — the
 investigation's call would have failed startup on a real proxy). Empty steps +
 non-empty pipeline items are rejected at startup; the fold itself is P7.
