@@ -76,7 +76,7 @@
  *
  *     @Override
  *     public PayloadTransform configure(Config config, PayloadInitializationContext context) {
- *         return (member, context) -> {
+ *         return (member, ctx) -> {
  *             ByteBuffer in = member.bytes();
  *             byte[] bytes = new byte[in.remaining()];
  *             in.get(bytes);

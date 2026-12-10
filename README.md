@@ -43,6 +43,9 @@ version must match (or be compatible with) the Kroxylicious deployment you run.
 
 - [Operator reference](docs/operator-reference.adoc) — configuration schema, error-handling
   semantics, the memory budget and decode-time caps, metrics, and sizing guidance.
+- [Plugin-author guide](docs/plugin-author-guide.adoc) — how to build record-scope and
+  payload-scope plugins: lifecycle, threading, error semantics, the zero-marshalling
+  rule, packaging and testing.
 
 ## Build
 
