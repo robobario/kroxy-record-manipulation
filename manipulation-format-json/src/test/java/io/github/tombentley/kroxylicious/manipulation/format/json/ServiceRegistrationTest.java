@@ -32,6 +32,8 @@ class ServiceRegistrationTest {
                 .map(service -> service.getClass().getName())
                 .filter(name -> name.startsWith("io.github.tombentley.kroxylicious.manipulation.format.json."))
                 .collect(Collectors.toSet()))
-                .containsExactlyInAnyOrder(JsonRemoveProperties.class.getName());
+                .containsExactlyInAnyOrder(
+                        JsonApplyPatch.class.getName(),
+                        JsonRemoveProperties.class.getName());
     }
 }

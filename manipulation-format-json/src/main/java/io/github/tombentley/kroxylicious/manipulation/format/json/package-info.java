@@ -12,7 +12,9 @@
  * <a href="https://www.rfc-editor.org/rfc/rfc8259">RFC 8259</a> documents as Jackson 2 {@code JsonNode} trees,
  * tagged with the codec id {@code "json"} and a null schema key (JSON is schemaless).
  * {@link io.github.tombentley.kroxylicious.manipulation.format.json.JsonRemoveProperties} removes the properties
- * named by configured JSONPaths — typically nested under an {@code ApplyTo} record-scope step.</p>
+ * named by configured JSONPaths, and {@link io.github.tombentley.kroxylicious.manipulation.format.json.JsonApplyPatch}
+ * applies a configured <a href="https://www.rfc-editor.org/rfc/rfc6902">RFC 6902</a> JSON Patch document — typically
+ * nested under an {@code ApplyTo} record-scope step.</p>
  */
 @ReturnValuesAreNonnullByDefault
 @DefaultAnnotationForParameters(NonNull.class)

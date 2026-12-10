@@ -20,7 +20,7 @@
     <artifactId>manipulation-format-json</artifactId>
 
     <name>Record Manipulation — JSON Format</name>
-    <description>L2 JSON (Jackson 2) payload codec and property operations such as JsonRemoveProperties.</description>
+    <description>L2 JSON (Jackson 2) payload codec and operations such as JsonRemoveProperties and JsonApplyPatch.</description>
 
     <dependencies>
         <dependency>
@@ -43,6 +43,10 @@
         <dependency>
             <groupId>com.jayway.jsonpath</groupId>
             <artifactId>json-path</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.flipkart.zjsonpatch</groupId>
+            <artifactId>zjsonpatch</artifactId>
         </dependency>
         <!-- json-path compiles against slf4j-api; the proxy provides it at runtime -->
         <dependency>
