@@ -49,6 +49,9 @@ version must match (or be compatible with) the Kroxylicious deployment you run.
 - [SPI compatibility policy](docs/spi-compatibility.adoc) — the semver policy for the
   three published API modules, what counts as additive, and how the japicmp gate in CI
   enforces it.
+- [Upgrading Kroxylicious](docs/upgrading-kroxylicious.adoc) — how to bump the
+  `kroxylicious.version` pin: what drifts, how the testing artifacts are aligned, and
+  what the build insists on.
 
 ## Build
 
