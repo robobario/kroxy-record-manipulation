@@ -25,6 +25,12 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *
  * Exactly one of {@code withName}, {@code withNameIn} and {@code withNameMatching} is required;
  * {@code withNameMatching} is a regular expression matched against the whole principal name.
+ *
+ * @param withType the fully-qualified class name of the principal implementation, for example
+ *                 {@code io.kroxylicious.proxy.authentication.User} (never null or empty)
+ * @param withName match exactly this principal name
+ * @param withNameIn match any principal name in this set
+ * @param withNameMatching match any principal name matching this regular expression (whole-name match)
  */
 public record PrincipalMatch(@JsonProperty(required = true) String withType,
                              @Nullable String withName,
@@ -33,6 +39,9 @@ public record PrincipalMatch(@JsonProperty(required = true) String withType,
 
     public static final String MSG = "Exactly one of `withName`, `withNameIn` and `withNameMatching` is required";
 
+    /**
+     * Checks the exactly-one-of rule and defensively copies {@code withNameIn}.
+     */
     public PrincipalMatch {
         Objects.requireNonNull(withType, "withType is required");
         withNameIn = withNameIn == null ? null : Set.copyOf(withNameIn);
@@ -51,14 +60,33 @@ public record PrincipalMatch(@JsonProperty(required = true) String withType,
         }
     }
 
+    /**
+     * Matches exactly {@code name} for principals of the type {@code type}.
+     * @param type the fully-qualified principal implementation class name
+     * @param name the principal name
+     * @return the matcher
+     */
     public static PrincipalMatch is(String type, String name) {
         return new PrincipalMatch(type, name, null, null);
     }
 
+    /**
+     * Matches any of {@code names} for principals of the type {@code type}.
+     * @param type the fully-qualified principal implementation class name
+     * @param names the principal names
+     * @return the matcher
+     */
     public static PrincipalMatch isIn(String type, Set<String> names) {
         return new PrincipalMatch(type, null, names, null);
     }
 
+    /**
+     * Matches any principal name matching {@code pattern} (a whole-name regular expression match) for
+     * principals of the type {@code type}.
+     * @param type the fully-qualified principal implementation class name
+     * @param pattern the regular expression
+     * @return the matcher
+     */
     public static PrincipalMatch matches(String type, String pattern) {
         return new PrincipalMatch(type, null, null, pattern);
     }

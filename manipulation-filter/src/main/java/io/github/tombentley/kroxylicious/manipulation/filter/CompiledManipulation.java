@@ -46,6 +46,9 @@ public record CompiledManipulation(Direction direction,
                                    ErrorPolicy errorPolicy,
                                    List<StepConfig> steps) {
 
+    /**
+     * Copies the steps list defensively.
+     */
     public CompiledManipulation {
         steps = List.copyOf(steps);
     }

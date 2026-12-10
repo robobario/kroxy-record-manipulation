@@ -80,6 +80,12 @@ public final class RecordManipulationFilter implements
 
     private final TransformOptions options;
 
+    /**
+     * Creates the filter; called by {@code RecordManipulation#createFilter} once per connection.
+     * @param init the compiled manipulations and services from initialization (never null)
+     * @param executor the filter-dispatch executor of the connection (never null)
+     * @throws NullPointerException if {@code init} or {@code executor} is null
+     */
     public RecordManipulationFilter(Init init, Executor executor) {
         this.init = Objects.requireNonNull(init, "init must not be null");
         this.options = TransformOptions.builder()

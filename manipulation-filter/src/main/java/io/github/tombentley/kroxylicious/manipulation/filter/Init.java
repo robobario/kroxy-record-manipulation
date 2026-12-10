@@ -23,6 +23,9 @@ public record Init(List<CompiledManipulation> compiledManipulations,
                    Map<String, AutoCloseable> services,
                    int windowSize) {
 
+    /**
+     * Copies the collections defensively and validates the window size.
+     */
     public Init {
         compiledManipulations = List.copyOf(compiledManipulations);
         services = Map.copyOf(services);

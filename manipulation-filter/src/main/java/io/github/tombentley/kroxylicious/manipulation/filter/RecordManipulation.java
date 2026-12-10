@@ -64,6 +64,13 @@ import static org.slf4j.LoggerFactory.getLogger;
 @Plugin(configType = RecordManipulationConfig.class)
 public class RecordManipulation implements FilterFactory<RecordManipulationConfig, Init> {
 
+    /**
+     * Creates the factory; invoked by the plugin framework.
+     */
+    public RecordManipulation() {
+        // created by the plugin framework
+    }
+
     private static final Logger LOGGER = getLogger(RecordManipulation.class);
 
     @Override

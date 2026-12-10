@@ -57,6 +57,9 @@ public record RecordManipulationConfig(
      */
     public static final int DEFAULT_WINDOW_SIZE = 50;
 
+    /**
+     * Applies the documented defaults, validates the window size, and defensively copies the collections.
+     */
     public RecordManipulationConfig {
         onError = onError != null ? onError : ErrorPolicy.fail();
         windowSize = windowSize != null ? windowSize : DEFAULT_WINDOW_SIZE;

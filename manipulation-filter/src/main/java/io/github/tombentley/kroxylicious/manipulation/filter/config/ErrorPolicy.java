@@ -23,6 +23,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
  * <p>The configured policy is direction-sensitive: some policies are only legal for records flowing in
  * one direction. A configuration that violates those rules is rejected when the filter starts, not when
  * it first fails a record.</p>
+ *
+ * @param policy the terminal behaviour when a manipulation fails (never null)
  */
 public record ErrorPolicy(@JsonProperty(required = true) Policy policy) {
 

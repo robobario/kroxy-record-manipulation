@@ -13,6 +13,8 @@ package io.github.tombentley.kroxylicious.manipulation.filter.config;
  * share-fetch responses. A manipulation configured with one direction never applies to the other path.</p>
  */
 public enum Direction {
+    /** Records are travelling into the cluster (produce requests). */
     INTO_CLUSTER,
+    /** Records are travelling out of the cluster (fetch and share-fetch responses). */
     OUT_OF_CLUSTER
 }

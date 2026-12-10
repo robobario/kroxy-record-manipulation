@@ -34,6 +34,9 @@ public record Then(@Nullable CompressionType compressionType,
                    List<StepConfig> steps,
                    @Nullable ErrorPolicy onError) {
 
+    /**
+     * Normalizes the steps list to an unmodifiable copy; absent means empty.
+     */
     public Then {
         steps = steps == null ? List.of() : List.copyOf(steps);
     }
