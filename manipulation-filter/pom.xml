@@ -91,6 +91,12 @@
             <artifactId>kroxylicious-runtime</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- The shipped InjectHeader plugin, under test in the fold -->
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-plugins</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- Scripted/recording plugins for the fold and bridge tests; never on the proxy classpath -->
         <dependency>
             <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
