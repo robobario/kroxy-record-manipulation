@@ -792,14 +792,26 @@ Decisions made landing the phase:
 - `AsyncTransformDriver.marshal()`'s `toCompletableFuture()` is P15's code change, not an
   audit fix; the audit deliberately changed no behaviour.
 
-**P15 — AsyncTransformDriver: completion-stage independence.** `marshal()` calls
+**P15 — AsyncTransformDriver: completion-stage independence.** *Landed* — commit `0716516`. `marshal()` calls
 `toCompletableFuture()`, which may throw `UnsupportedOperationException` per the JDK
-contract (a `CompletionStage` need not be future-backed). Adopt foreign stages
-gracefully — probe `isDone()` without `toCompletableFuture()`; only the already-complete
-fast path may assume more — and never document the limitation as contract. *Tests*: a
-driver stage backed by a hand-rolled `CompletionStage` whose `toCompletableFuture()`
-throws `UOE` flows through the driver (completion observed, ordering preserved, no
-exception); existing async tests stay green.
+contract (a `CompletionStage` need not be future-backed). Adopt foreign stages gracefully — probe
+`isDone()` without `toCompletableFuture()`; only the already-complete fast path may assume more — and
+never document the limitation as contract. *Tests*: a driver stage backed by a hand-rolled `CompletionStage`
+whose `toCompletableFuture()` throws `UOE` flows through the driver (completion observed, ordering
+preserved, no exception); existing async tests stay green.
+
+Decisions made landing the phase:
+- `CompletionStage` declares no `isDone()` (it is a `Future` method), so the "probe `isDone()`
+  without `toCompletableFuture()`" wording is implemented with a non-async `whenComplete`
+  side-effect probe, which runs inline for an already-complete stage. A foreign stage
+  that defers even non-async completion actions takes the hop path instead — always correct,
+  no assumption beyond the interface. `marshal()` never calls `toCompletableFuture()` at
+  all; the not-done path hops via `whenCompleteAsync`, which is correct however complete the
+  stage is when the hop is attached.
+- The test double is `UnbackedFuture` — a `CompletableFuture` subclass overriding
+  `toCompletableFuture()` to throw UOE (the method is not final). `ControllableTransform`
+  gained a `foreign` mode; the three new tests cover ordering under scrambled completion,
+  the already-complete fast path, and exceptional completion through the hop.
 
 **P16 — Operator reference** (`docs/operator-reference.adoc`, asciidoc). Full config
 schema incl. `resourceControl` and the `onError` table; the direction × policy matrix;

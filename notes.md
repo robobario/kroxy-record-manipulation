@@ -645,3 +645,35 @@ the standard. Fixes, all small:
   known remaining contract issue — it is P15's code change, not an audit fix.
 
 `mvn javadoc:javadoc` is warning-clean on the three modules; `mvn -B -ntp verify` green incl. the ITs.
+
+## 11. AsyncTransformDriver — completion-stage independence (P15, 2026-12-10)
+
+`marshal()` called `stage.toCompletableFuture()` unguarded to get an `isDone()` probe. A stage returned by a
+transform is under no obligation to be future-backed, so that call could throw
+`UnsupportedOperationException`. Fixed.
+
+- `CompletionStage` declares **no** `isDone()` (that method belongs to `Future`), so the plan's
+  "probe `isDone()` without `toCompletableFuture()`" is implemented as a non-async `whenComplete`
+  side-effect probe: such actions run inline for a stage that is complete at registration. A foreign
+  stage that defers even non-async completion actions makes the probe report not-done and takes the
+  hop path — always correct, no assumption beyond the interface. The probe allocates one small
+  discarded dependent stage per record; accepted (no thread hop on the warm path; optimise only if
+  profiling ever says so).
+- `marshal()` never calls `toCompletableFuture()` at all — stricter than guarding the call. Completion
+  is hopped via `whenCompleteAsync(noop, executor)` when the probe observes not-done; that is correct
+  whether the stage is pending or complete at the time the hop is attached, and works for any
+  `CompletionStage`.
+- `RecordFold` (filter module) already guarded its `toCompletableFuture()` probe with try/catch(UOE) and
+  is correct as-is; deliberately not folded into P15.
+- Test double `UnbackedFuture`: a `CompletableFuture` subclass overriding `toCompletableFuture()` to
+  throw UOE (the method is not final) — the minimal "foreign stage" the driver must survive. A
+  non-`CompletableFuture` implementation would exercise the same two branches. `ControllableTransform`
+  gained a `foreign` mode.
+- Tests added to `RecordFramesAsyncTest`: foreign stage + scrambled completion (ordering preserved,
+  no exception), already-complete foreign stage (flows inline, byte-identical output), foreign stage
+  completing exceptionally (failure observed through the hop, root cause intact). The 25 pre-existing
+  async tests stay green (28 total).
+- The limitation is nowhere documented as contract; the only javadoc added is on the private
+  `marshal()` method and describes the mechanism, not a promise to plugin authors.
+
+`mvn -B -ntp -pl manipulation-records verify` green (incl. checkstyle/spotbugs).
