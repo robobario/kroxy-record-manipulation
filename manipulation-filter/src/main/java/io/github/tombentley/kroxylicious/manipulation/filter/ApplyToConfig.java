@@ -198,7 +198,8 @@ public record ApplyToConfig(@JsonProperty(required = true) Target to,
      *
      * @param plugin the payload-scope plugin implementation name (never null nor empty); resolved at startup
      * @param config the payload-scope plugin's own configuration; bound at configuration-parse time against
-     *               that plugin's config type; may be absent for plugins that take none
+     *               that plugin's config type. May be absent: absent means the plugin is configured with a null
+     *               configuration, which a plugin that takes no configuration accepts
      */
     public record Via(@JsonProperty(required = true) @PluginImplName(PayloadTransformService.class) String plugin,
                       @PluginImplConfig(implNameProperty = "plugin") @Nullable Object config) {

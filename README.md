@@ -45,7 +45,13 @@ version must match (or be compatible with) the Kroxylicious deployment you run.
 mvn verify
 ```
 
-This runs the build, checkstyle, SpotBugs, license-header and formatter checks.
+This runs the build, checkstyle, SpotBugs, license-header and formatter checks — and the
+integration tests in `manipulation-it` (a real in-VM Kafka cluster behind a real in-process
+Kroxylicious proxy; no docker needed). To skip them during inner-loop builds:
+
+```shell
+mvn verify -DskipITs
+```
 
 ## License
 

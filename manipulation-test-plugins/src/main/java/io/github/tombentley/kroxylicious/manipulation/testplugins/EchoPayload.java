@@ -6,7 +6,6 @@
 
 package io.github.tombentley.kroxylicious.manipulation.testplugins;
 
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 import io.kroxylicious.proxy.plugin.Plugin;
@@ -28,6 +27,8 @@ public final class EchoPayload implements PayloadTransformService<EchoPayload.Co
 
     /**
      * Creates the plugin.
+     * <p>A null configuration is accepted and equivalent to the empty configuration; this plugin takes none,
+     * so an absent {@code config:} mapping is all a caller needs to write.</p>
      */
     public EchoPayload() {
         // created by the plugin framework
@@ -36,7 +37,6 @@ public final class EchoPayload implements PayloadTransformService<EchoPayload.Co
     @Override
     public io.github.tombentley.kroxylicious.manipulation.payload.PayloadTransform configure(Config config,
                                                                                              PayloadInitializationContext context) {
-        Objects.requireNonNull(config, "config must not be null");
         return (member, context1) -> CompletableFuture.completedFuture(member);
     }
 }

@@ -584,3 +584,31 @@ size before any bytes are read.
 - **Still unbounded by these caps:** allocations a plugin performs inside a step (e.g. a Jackson tree build for a
   64 MiB JSON value). That is the event-loop/CPU-exposure risk recorded in the plan's §7 risks — explicitly deferred,
   not part of this fix.
+
+## 9. Integration-test discoveries (P13, 2026-12-10)
+
+- **The in-process proxy harness is a separate artifact.** `io.kroxylicious:kroxylicious-integration-test-support`
+  (in the kroxylicious BOM, pinned to `kroxylicious.version`) carries `KroxyliciousTester` et al.;
+  `testing-junit5-extension` (we pin 0.16.0) carries only cluster provisioning. `testing-impl` is a
+  compile-scope dep of integration-test-support, but `kafka_2.13` is `provided` scope in the testing BOM —
+  declare it test-scoped or every IT dies with `ParameterResolution ... kafka/server/KafkaConfig`.
+- **failsafe binds nothing by default in jar packaging.** Declaring the plugin without explicit
+  `integration-test`/`verify` executions made `mvn verify` green while running zero ITs. The ITs are the
+  CI gate via plain `mvn verify`.
+- **Resolve sibling modules from the reactor (`-pl manipulation-it -am`), never from ~/.m2.** Installed
+  0.1.0-SNAPSHOT jars can lag the tree (observed: `InjectHeader` missing from the installed services file
+  while present in the source tree) and the failure mode at runtime is "Unknown plugin instance for name …"
+  from `NamedFilterDefinitionBuilder.build()`, not a stale-jar hint.
+- **Absent `config:` for a no-config payload plugin binds as null.** The `@PluginImplConfig` binding only
+  produces a value when the subtree exists; `via: { plugin: UpperCasePayload }` configured `ApplyTo` with a
+  null `Via.config` and `UpperCasePayload` NPE'd at startup. No-config plugins must accept null config
+  (EchoPayload/UpperCasePayload now do); the `Via.config` javadoc states the actual semantics.
+- **kafka_2.13 4.3.1 + in-VM KRaft works** with `kroxylicious.version` 0.25.1 (its vendored clients
+  0.25.1) — broker accepts produce/fetch round trips from the proxied client without complaint,
+  including batches recompressed by the filter (RecompressionIT: snappy in, zstd out).
+- **An empty topic makes `consumer.poll(Duration)` block for its whole duration** — `consumeExpectingEmpty`
+  polls 3 s; the 10 s poll was costing ~30 s of pure waiting in FailClosedIT.
+- **`futureB.get(2, TimeUnit.SECONDS)` + `TimeoutException` is the budget-throttle assertion**, not a wall-clock
+  sleep: while `LatencyPlugin`'s gate is armed (which happens after the budget is acquired), the second
+  produce cannot complete; after release it completes inside the bound. Fails only spuriously if the second
+  produce hasn't reached the proxy within 2 s, which loopback in-VM traffic doesn't do.

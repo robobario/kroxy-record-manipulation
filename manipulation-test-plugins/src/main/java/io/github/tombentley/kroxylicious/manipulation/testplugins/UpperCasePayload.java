@@ -7,7 +7,6 @@
 package io.github.tombentley.kroxylicious.manipulation.testplugins;
 
 import java.nio.ByteBuffer;
-import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 
 import io.kroxylicious.proxy.plugin.Plugin;
@@ -32,6 +31,8 @@ public final class UpperCasePayload implements PayloadTransformService<UpperCase
 
     /**
      * Creates the plugin.
+     * <p>A null configuration is accepted and equivalent to the empty configuration; this plugin takes none,
+     * so an absent {@code config:} mapping is all a caller needs to write.</p>
      */
     public UpperCasePayload() {
         // created by the plugin framework
@@ -39,7 +40,6 @@ public final class UpperCasePayload implements PayloadTransformService<UpperCase
 
     @Override
     public PayloadTransform configure(Config config, PayloadInitializationContext context) {
-        Objects.requireNonNull(config, "config must not be null");
         return UpperCasePayload::upperCase;
     }
 
