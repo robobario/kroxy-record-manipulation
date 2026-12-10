@@ -10,6 +10,11 @@ import java.util.Objects;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import io.kroxylicious.proxy.plugin.PluginImplConfig;
+import io.kroxylicious.proxy.plugin.PluginImplName;
+
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransformService;
+
 import edu.umd.cs.findbugs.annotations.Nullable;
 
 /**
@@ -18,11 +23,13 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * <p>The {@code plugin} names the record-scope transform plugin to invoke; {@code config} is the plugin's
  * own configuration, understood only by that plugin. Steps run in configured order on every matching record.</p>
  *
- * @param plugin the name of the record-scope transform plugin (never null or empty)
- * @param config the plugin's configuration; plugin-specific, may be absent for plugins taking no configuration
+ * @param plugin the name of the record-scope transform plugin; resolved at configuration-parse time — an
+ *               unknown name fails startup before the filter is ever initialized (never null or empty)
+ * @param config the plugin's configuration; bound at configuration-parse time against that plugin's config
+ *               type; may be absent for plugins taking no configuration
  */
-public record StepConfig(@JsonProperty(required = true) String plugin,
-                         @Nullable Object config) {
+public record StepConfig(@JsonProperty(required = true) @PluginImplName(RecordTransformService.class) String plugin,
+                         @PluginImplConfig(implNameProperty = "plugin") @Nullable Object config) {
 
     /**
      * Creates a step configuration.

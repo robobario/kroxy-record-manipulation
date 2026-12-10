@@ -28,14 +28,16 @@ import io.kroxylicious.proxy.plugin.PluginConfigurationException;
 
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
-import io.github.tombentley.kroxylicious.manipulation.filter.config.Manipulation;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.NamedService;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.PrincipalMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.RecordManipulationConfig;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.SubjectMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Then;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.TopicName;
 import io.github.tombentley.kroxylicious.manipulation.filter.service.ServiceFactory;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransform;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransformService;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
@@ -53,8 +55,8 @@ import static org.slf4j.LoggerFactory.getLogger;
  *
  * <p>Fail-fast rules enforced here, at startup:</p>
  * <ul>
- *   <li>configuration whose engine support is not yet implemented is rejected rather than silently ignored
- *       (non-empty {@code then.steps} pipelines);</li>
+ *   <li>every configured step plugin exists and configures successfully; an unknown plugin, a plugin that fails
+ *       to configure, or a plugin returning a null transform fails startup;</li>
  *   <li>the direction × error-policy matrix: {@code drop} is only legal for fetch direction and is rejected
  *       for produce direction;</li>
  *   <li>{@code shiftTimestampBy} with sub-millisecond precision (the engine shifts in whole milliseconds);</li>
@@ -81,13 +83,15 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
         Objects.requireNonNull(config, "config must not be null");
 
         Map<String, AutoCloseable> services = createServices(context, config.services());
+        List<AutoCloseable> stepClosers = new ArrayList<>();
         try {
+            PluginInitializationContext initContext = new PluginInitializationContext(context, services);
             List<CompiledManipulation> compiledManipulations = new ArrayList<>(config.manipulations().size());
             for (var m : config.manipulations()) {
-                rejectUnsupported(m);
                 ErrorPolicy errorPolicy = m.then().onError() != null ? m.then().onError() : config.onError();
                 validateErrorPolicy(m.when().direction(), errorPolicy);
                 rejectSubMillisecondShift(m.then());
+                List<ConfiguredStep> steps = compileSteps(m.then().steps(), errorPolicy, initContext, stepClosers);
                 compiledManipulations.add(new CompiledManipulation(
                         m.when().direction(),
                         subjectPredicate(m.when().clientSubject()),
@@ -95,11 +99,12 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
                         m.then().compressionType(),
                         m.then().shiftTimestampBy(),
                         errorPolicy,
-                        m.then().steps()));
+                        steps));
             }
-            return new Init(compiledManipulations, services, config.windowSize());
+            return new Init(compiledManipulations, services, config.windowSize(), stepClosers);
         }
         catch (RuntimeException e) {
+            closeQuietly(stepClosers, "step");
             closeServicesQuietly(services);
             throw e;
         }
@@ -150,30 +155,85 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
     }
 
     private void closeServicesQuietly(Map<String, AutoCloseable> services) {
-        for (var entry : services.entrySet()) {
+        closeQuietly(services.values().stream().toList(), "service");
+    }
+
+    private void closeQuietly(List<AutoCloseable> closers, String what) {
+        for (int i = closers.size() - 1; i >= 0; i--) {
             try {
-                entry.getValue().close();
+                closers.get(i).close();
             }
             catch (Exception exception) {
                 LOGGER.atError()
-                        .addKeyValue("service", entry.getKey())
+                        .addKeyValue("what", what)
                         .setCause(exception)
-                        .log("Error closing service");
+                        .log("Error closing a resource");
             }
         }
     }
 
     /**
-     * Rejects configuration whose engine support is not yet implemented, so it fails at startup rather
-     * than being silently ignored at runtime.
+     * Resolves, configures and registers every configured step of a manipulation, at filter startup. An unknown
+     * plugin, a plugin that fails to configure, or a plugin returning a null transform fails startup. Step
+     * transforms (and their nested payload-scope transforms) are registered on {@code stepClosers} for close at
+     * shutdown.
      */
-    private static void rejectUnsupported(Manipulation m) throws PluginConfigurationException {
-        Then then = m.then();
-        if (!then.steps().isEmpty()) {
-            throw new PluginConfigurationException(
-                    "then.steps is not yet supported (the record-axis pipeline arrives in a later phase of this build); "
-                            + "leave steps empty or omit it");
+    private static List<ConfiguredStep> compileSteps(List<StepConfig> steps,
+                                                     ErrorPolicy errorPolicy,
+                                                     PluginInitializationContext context,
+                                                     List<AutoCloseable> stepClosers) {
+        if (steps.isEmpty()) {
+            return List.of();
         }
+        List<ConfiguredStep> configured = new ArrayList<>(steps.size());
+        for (int i = 0; i < steps.size(); i++) {
+            StepConfig step = steps.get(i);
+            RecordTransformService<Object> service = resolveStepPlugin(context, step.plugin(), i);
+            RecordTransform transform = configureStep(service, step, i, context);
+            configured.add(new ConfiguredStep(step.plugin(), transform, errorPolicy));
+            stepClosers.add(() -> service.close(transform));
+        }
+        return List.copyOf(configured);
+    }
+
+    private static RecordTransformService<Object> resolveStepPlugin(PluginInitializationContext context,
+                                                                    String plugin,
+                                                                    int index) {
+        try {
+            @SuppressWarnings({ "unchecked", "rawtypes" })
+            RecordTransformService<Object> service = (RecordTransformService<Object>) context.pluginInstance(RecordTransformService.class, plugin);
+            return service;
+        }
+        catch (RuntimeException e) {
+            throw new PluginConfigurationException(
+                    "Could not resolve step plugin '" + plugin + "' (step " + index + "): " + e.getMessage(), e);
+        }
+    }
+
+    @SuppressFBWarnings("RCN_REDUNDANT_NULLCHECK_OF_NONNULL_VALUE") // plugins can and do return null at runtime; fail with a legible message, not an NPE in the fold
+    private static RecordTransform configureStep(RecordTransformService<Object> service,
+                                                 StepConfig step,
+                                                 int index,
+                                                 PluginInitializationContext context) {
+        if (service == null) {
+            throw new PluginConfigurationException("Step plugin '" + step.plugin() + "' (step " + index + ") resolved to null");
+        }
+        final RecordTransform transform;
+        try {
+            transform = service.configure(step.config(), context);
+        }
+        catch (RuntimeException e) {
+            if (e instanceof PluginConfigurationException) {
+                throw (PluginConfigurationException) e;
+            }
+            throw new PluginConfigurationException(
+                    "Step plugin '" + step.plugin() + "' (step " + index + ") failed to configure: " + e, e);
+        }
+        if (transform == null) {
+            throw new PluginConfigurationException(
+                    "Step plugin '" + step.plugin() + "' (step " + index + ") returned a null RecordTransform");
+        }
+        return transform;
     }
 
     /**

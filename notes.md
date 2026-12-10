@@ -313,3 +313,90 @@ record of intent, this deviation is worth reconciling there.
 - Runtime group pins aligned to Kroxylicious 0.25.1 for the BOM imports added to the parent pom:
   micrometer 1.17.1, jackson 2.22.3, slf4j 2.0.20. `micrometer-core` is `provided` in the filter (the proxy
   supplies it).
+
+## 6. P7 — the fold, ApplyTo bridge, test plugins (2026-12-10)
+
+- **Pipelines flatten per partition, per record**: the record axis for a record is the concatenation of the
+  steps of every matching manipulation, in configured order (manipulation order, then step order within each).
+  A step's *pipeline index* is its 0-based position in that sequence and is what a manufactured
+  `StepFailure` carries as `stepIndex`. For a single matching manipulation (the common case) the pipeline
+  index equals the configured step index. Indices are assigned per partition at transform time;
+  `ConfiguredStep` carries only plugin name + configured transform + the manipulation's error policy.
+- **Stage order is strictly sequential per record** (the fold invokes step *n+1* only after step *n*'s
+  completion has been marshalled onto the assembly executor), while records may interleave. The fold runs
+  inside one engine `RecordTransform`, so one engine window slot is held per record across the whole fold —
+  asserted with an instrumented plugin (max concurrent invocations per record == 1).
+- **Every step always executes**, even after an earlier failure — a step that does not absorb returns the
+  incoming `StepFailure` unchanged. A step returning `StepEdit` absorbs the failure (composed edit = fold of
+  all successful steps' edits; the failed step contributes nothing). The earliest-origin failure stands:
+  a later step fabricating its own `StepFailure` does not displace it.
+- **Drop rule**: a step emitting `RecordEdit.drop()` in an `INTO_CLUSTER` pipeline is rejected at the fold
+  boundary and fails the record (`StepFailure` attributed to that step); on `OUT_OF_CLUSTER` it folds normally.
+  The check lives in the fold's outcome handling, one place.
+- **Fail-closed terminal**: a failure surviving all steps fails the partition (nothing partial is emitted);
+  the proxy closes the connection. `onError` policies land in P8; `manipulation.errors{policy,category}` now
+  attributes `policy` from the *failing* manipulation's policy (via the flattened pipeline index) and
+  `category` from the surviving `TransformException` — falling back to the terminal manipulation's policy when
+  the failure is not fold-attributable (e.g. the legacy-batch encoder).
+- **`StageInputImpl`**: fresh per step, so the memoized resolved view can never be stale. `resolved()` throws
+  `IllegalStateException` with the origin step's index and plugin name when the pending outcome is a failure,
+  and with "drop" when the pending edit drops the record.
+- **Failure attribution**: manufactured failures (plugin threw/exceptionally completed/returned null/returned
+  null stage/attempted a produce-side drop) carry the flattened pipeline index + plugin name; pass-through
+  failures keep the original attribution. Exceptions cross steps unwrapped of `CompletionException`; `Error`
+  is wrapped too (fail closed, never hang the partition).
+- **ApplyTo (the bridge)**, shipping in `manipulation-filter` and registered under `RecordTransformService`:
+  - `to: key | value | header(<name>)`; header is an exact name match, every occurrence transformed, position
+    preserved. Headers with a null value carry no bytes and are treated as absent by the step.
+  - `absent: skip|fail|clear` (default skip). clear = no-op for an already-absent key/value; for
+    `header(<name>)`, removes every occurrence of the name (including null-valued ones).
+  - The nested `via` plugin must be a `PayloadTransformService`; anything else (unknown name, or an L1
+    plugin) fails startup. The proxy's parser also binds `via.config` against the plugin's declared config
+    type at bind time, so a mismatched nested config fails before any filter code runs. **One-level
+    nesting** falls out: an L2 plugin cannot be nested in `via` (L1 is not a PayloadTransformService), and L2
+    plugins cannot be addressed from `steps:` at all (they are not RecordTransformService).
+  - **Parity note on headers**: the bridge emits the transformed header list as `HeaderEdits.replaceWith`
+    (REPLACE_ALL). This is sound because the replacement list is derived from the *resolved* headers (which
+    already incorporate every earlier patch), so whatever the REPLACE_ALL supersedes has already been folded
+    in — the parity invariant ("what a plugin observes is what the proxy writes") holds by construction.
+    Key/value stay scalar last-writer-wins as usual.
+  - **Identity short-circuit**: if the nested step returns its argument payload unchanged (identity), the
+    member keeps its bytes; if every member is unchanged the step emits an edit equivalent to `keep()`,
+    preserving the pristine splice path.
+  - The L2 invocation carries `PayloadContext.simple()`. The transcode-metric lint (`payload.transcodes`)
+    needs a codec to observe; deferred to P11 when a real codec exists. No plugin exposes `codec()` yet.
+- **Startup resolution**: steps are resolved and configured in `initialize()` (fail-fast), not at first
+  record. Unknown plugin / configure throws / null transform → `PluginConfigurationException` naming the
+  plugin and its step index; previously configured steps are closed before the named services. `Init` gained a
+  second component `stepClosers` (`AutoCloseable`, reverse-order close, closes steps then services then
+  services themselves); the no-arg secondary constructor keeps the old shape for tests.
+- **Config binding of steps changed**: `StepConfig.plugin` is now `@PluginImplName(RecordTransformService.class)`
+  and `config` is `@PluginImplConfig(implNameProperty = "plugin")` — the proxy binds each step's config
+  against its plugin's declared config type *at parse time* (unknown plugin or bad step config fails startup,
+  before `initialize()`). `@JsonCreator` on `ApplyToConfig.Target`/`Absent` needs explicit
+  `Mode.DELEGATING` — the proxy's mapper (`USE_PROPERTIES_BASED`) does not honour the default delegation
+  inference for single-argument static creators (enums are unaffected, and `Policy.fromWire` works by accident
+  of the enum path). A side effect worth knowing: an empty plugin name in YAML now fails at *bind* time with
+  the proxy's "Unknown ... plugin instance" error rather than at validation with "plugin must not be empty".
+- **Test plugins** (`manipulation-test-plugins`, ServiceLoader-registered): `RecordingPlugin` (journals
+  offset/batchOrdinal/pending shape/resolved member sizes under a configured id; static registry,
+  `RecordingPlugin.state(id)`), `ScriptedFailurePlugin` (always fails; `category: permanent|dependency`,
+  optional `asynchronous` to fail the stage instead of throwing), `LatencyPlugin` (returns a latch-held stage;
+  `LatencyPlugin.release(id)` completes it — no wall-clock sleeps), plus payload-scope `UpperCasePayload`,
+  `EchoPayload` and `FailingPayload`. All plugin instances have public no-arg constructors (the proxy's
+  ServiceLoader registry requires it).
+- **Empty `~/.m2` snapshot jars**: `manipulation-payload-spi-0.1.0-SNAPSHOT.jar` (and the test-plugins jar)
+  in the local repo contained only META-INF/maven entries — jar construction was fine from-source but the
+  installed artifact was unusable, which only showed up once a module was consumed *outside* the reactor with
+  `-pl … test` (no `-am`). All modules were reinstalled with `mvn install`; building/testing any single
+  module must use `-am` or a prior `mvn install`. Worth watching on the next clean machine.
+- **Plugin instance timing**: `Init` carries the resolution result (compiled manipulations + step closers),
+  never raw configs; `createFilter()` stays executor-capture only. `close()` closes the step transforms
+  (which close their nested payload-scope steps — `ApplyTo.close` forwards to the via service) *before* the
+  named services, then those services.
+- **`manipulation.records`** still counts once per record admitted to the pipeline; with the fold wired,
+  matched partitions with steps now go through it instead of the keep-only path — behaviour unchanged for
+  empty-steps manipulations (all-keep fast path inside `RecordFold`).
+- Deferred on purpose: `onError` policy *application* (P8), KIP-467, the `OnError` decorator plugin, the
+  transcode lint/metric (P11), the integration tests against a real proxy (P13). The fold's failure handling
+  is deliberately just fail-closed today.

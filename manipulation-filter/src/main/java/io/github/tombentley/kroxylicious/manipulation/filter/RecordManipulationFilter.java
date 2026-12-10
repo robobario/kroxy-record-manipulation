@@ -9,6 +9,7 @@ package io.github.tombentley.kroxylicious.manipulation.filter;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -43,10 +44,10 @@ import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
 import io.github.tombentley.kroxylicious.manipulation.records.BatchEdit;
 import io.github.tombentley.kroxylicious.manipulation.records.BatchTransform;
-import io.github.tombentley.kroxylicious.manipulation.records.RecordEdit;
 import io.github.tombentley.kroxylicious.manipulation.records.RecordFrames;
 import io.github.tombentley.kroxylicious.manipulation.records.RecordTransform;
 import io.github.tombentley.kroxylicious.manipulation.records.TransformOptions;
+import io.github.tombentley.kroxylicious.manipulation.spi.StepFailure;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
 
@@ -66,7 +67,9 @@ import static org.slf4j.LoggerFactory.getLogger;
  *   <li>an unresolvable topic name never reaches a matcher predicate;</li>
  *   <li>control batches are always copied through verbatim;</li>
  *   <li>a manipulation with no batch edit and no steps is an all-keep manipulation: matched records pass
- *       through byte-for-byte.</li>
+ *       through byte-for-byte;</li>
+ *   <li>record-axis steps run as an ordered fold per record; a step that fails fails the whole partition
+ *       (nothing partial is emitted), attributed to the failing step (pipeline index + plugin name);</li>
  * </ul>
  */
 public final class RecordManipulationFilter implements
@@ -255,20 +258,28 @@ public final class RecordManipulationFilter implements
         for (PartitionWorkItem workItem : workItems) {
             ByteBufferOutputStream out = bufferFactory.apply(Math.max(workItem.records().sizeInBytes(), 1));
             BatchTransform batchTransform = batchTransformFor(workItem.manipulations());
-            RecordTransform recordTransform = recordTransformFor(recordsMeter);
+            RecordTransform recordTransform = recordTransformFor(workItem, direction, options.executor(), recordsMeter);
             ErrorPolicy terminalPolicy = workItem.manipulations().getLast().errorPolicy();
-            Counter errorsMeter = ManipulationMetrics.errorsCounter(clusterName, direction.name(), terminalPolicy.policy().wire(),
-                    "permanent");
             CompletableFuture<Void> partition = CompletableFuture.<MemoryRecords> completedFuture(null)
                     // the async terminal must be invoked on the assembly executor
                     .thenComposeAsync(ignored -> RecordFrames.of(workItem.records())
                             .applyAsync(batchTransform, recordTransform, out, options), options.executor())
                     .whenComplete((result, throwable) -> {
                         if (throwable != null) {
-                            errorsMeter.increment();
+                            StepFailure failure = stepFailureOf(throwable);
+                            ErrorPolicy policy = failure != null
+                                    ? policyFor(workItem, failure.stepIndex(), terminalPolicy)
+                                    : terminalPolicy;
+                            String category = failure != null
+                                    ? failure.cause().category().name().toLowerCase(Locale.ROOT)
+                                    : "permanent";
+                            ManipulationMetrics.errorsCounter(clusterName, direction.name(), policy.policy().wire(), category)
+                                    .increment();
                             LOGGER.atWarn()
                                     .addKeyValue("topic", workItem.topicName())
                                     .addKeyValue("direction", direction.name())
+                                    .addKeyValue("stepIndex", failure != null ? failure.stepIndex() : null)
+                                    .addKeyValue("plugin", failure != null ? failure.pluginName() : null)
                                     .log("Manipulation failed; failing the message");
                         }
                     })
@@ -323,13 +334,39 @@ public final class RecordManipulationFilter implements
     }
 
     /**
-     * The record axis is not yet wired to plugins; every record is kept, counting towards the records metric.
+     * The record axis: the ordered fold of the configured steps of every matching manipulation, run inside one
+     * engine transform per record (one engine window slot per record, sequential steps per record).
      */
-    private static RecordTransform recordTransformFor(Counter recordsMeter) {
-        return (batch, record) -> {
-            recordsMeter.increment();
-            return CompletableFuture.completedFuture(RecordEdit.keep());
-        };
+    private static RecordTransform recordTransformFor(PartitionWorkItem workItem,
+                                                      Direction direction,
+                                                      Executor executor,
+                                                      Counter recordsMeter) {
+        List<ConfiguredStep> pipeline = workItem.manipulations().stream()
+                .flatMap(manipulation -> manipulation.steps().stream())
+                .toList();
+        return RecordFold.create(pipeline, direction, executor, recordsMeter);
+    }
+
+    private static @Nullable StepFailure stepFailureOf(Throwable throwable) {
+        // the engine and the fold wrap failures in completion exceptions; walk the cause chain, with a cap in
+        // case a plugin wired a cycle into its cause chain
+        Throwable t = throwable;
+        for (int depth = 0; t != null && depth < 50; depth++, t = t.getCause()) {
+            if (t instanceof FoldFailureException fold) {
+                return fold.failure();
+            }
+        }
+        return null;
+    }
+
+    private static ErrorPolicy policyFor(PartitionWorkItem workItem, int stepIndex, ErrorPolicy fallback) {
+        List<ConfiguredStep> pipeline = workItem.manipulations().stream()
+                .flatMap(manipulation -> manipulation.steps().stream())
+                .toList();
+        if (stepIndex >= 0 && stepIndex < pipeline.size()) {
+            return pipeline.get(stepIndex).errorPolicy();
+        }
+        return fallback;
     }
 
     private CompletionStage<TopicNameMapping> topicNames(FilterContext context, List<Uuid> idsToResolve) {

@@ -14,7 +14,9 @@ import org.junit.jupiter.api.Test;
 
 import io.kroxylicious.proxy.config.ConfigParser;
 
+import io.github.tombentley.kroxylicious.manipulation.filter.ApplyToConfig;
 import io.github.tombentley.kroxylicious.manipulation.filter.TestServiceFactory;
+import io.github.tombentley.kroxylicious.manipulation.testplugins.RecordingPlugin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -253,26 +255,139 @@ class RecordManipulationConfigBindingTest {
                       steps:
                         - plugin: ""
                           config: { key: x }
-                """, "plugin must not be empty");
+                """, "plugin instance for name ''");
     }
 
     @Test
-    void stepsBindAsRawPluginConfig() throws IOException {
-        // Step plugin configs are bound against the plugin's own config type, which is resolved when the
-        // step plugin is known; unknown plugins surface as startup errors from the filter, and the raw
-        // config object binds either way.
+    void applyToStepBindsItsNestedPayloadPluginConfig() throws IOException {
         var config = bind("""
                 manipulations:
                   - when: { direction: INTO_CLUSTER }
                     then:
                       steps:
-                        - plugin: SomePlugin
-                          config: { key: x-trace-id, value: "00-abc-01" }
+                        - plugin: ApplyTo
+                          config:
+                            to: value
+                            absent: fail
+                            via: { plugin: EchoPayload, config: {} }
                 """);
         var steps = config.manipulations().get(0).then().steps();
         assertThat(steps).hasSize(1);
-        assertThat(steps.get(0).plugin()).isEqualTo("SomePlugin");
-        assertThat(steps.get(0).config()).isInstanceOf(java.util.Map.class);
+        assertThat(steps.get(0).config()).isInstanceOf(ApplyToConfig.class);
+        var applyTo = (ApplyToConfig) steps.get(0).config();
+        assertThat(applyTo.to().kind()).isEqualTo(ApplyToConfig.Target.Kind.VALUE);
+        assertThat(applyTo.absent()).isEqualTo(ApplyToConfig.Absent.FAIL);
+        assertThat(applyTo.via().plugin()).isEqualTo("EchoPayload");
+        assertThat(applyTo.via().config()).isInstanceOf(io.github.tombentley.kroxylicious.manipulation.testplugins.EchoPayload.Config.class);
+    }
+
+    @Test
+    void applyToHeaderTargetBindsWithAnExactName() throws IOException {
+        var config = bind("""
+                manipulations:
+                  - when: { direction: OUT_OF_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ApplyTo
+                          config:
+                            to: 'header(x-auth-token)'
+                            via: { plugin: EchoPayload }
+                """);
+        var applyTo = (ApplyToConfig) config.manipulations().get(0).then().steps().get(0).config();
+        assertThat(applyTo.to().kind()).isEqualTo(ApplyToConfig.Target.Kind.HEADER);
+        assertThat(applyTo.to().headerName()).isEqualTo("x-auth-token");
+        assertThat(applyTo.absent()).isEqualTo(ApplyToConfig.Absent.SKIP);
+        assertThat(applyTo.via().config()).isNull();
+    }
+
+    @Test
+    void applyToViaUnknownPayloadPluginFailsBinding() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ApplyTo
+                          config:
+                            to: value
+                            via: { plugin: NoSuchPayloadPlugin, config: {} }
+                """, "NoSuchPayloadPlugin");
+    }
+
+    @Test
+    void applyToRejectsAMalformedTargetAtBinding() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ApplyTo
+                          config:
+                            to: 'header()'
+                            via: { plugin: EchoPayload }
+                """, "header name");
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ApplyTo
+                          config:
+                            to: 'value(extra)'
+                            via: { plugin: EchoPayload }
+                """, "to");
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: ApplyTo
+                          config:
+                            to: 'header(a)b)'
+                            via: { plugin: EchoPayload }
+                """, "parentheses");
+    }
+
+    @Test
+    void stepsBindToTheStepPluginsOwnConfigType() throws IOException {
+        // Step plugin configs are bound against the plugin's own config type, which the proxy resolves
+        // when binding; RecordingPlugin takes { id }.
+        var config = bind("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: RecordingPlugin
+                          config: { id: my-step }
+                """);
+        var steps = config.manipulations().get(0).then().steps();
+        assertThat(steps).hasSize(1);
+        assertThat(steps.get(0).plugin()).isEqualTo("RecordingPlugin");
+        assertThat(steps.get(0).config()).isEqualTo(new RecordingPlugin.Config("my-step"));
+    }
+
+    @Test
+    void unknownStepPluginFailsBinding() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: DoesNotExistStepPlugin
+                          config: { id: x }
+                """, "DoesNotExistStepPlugin");
+    }
+
+    @Test
+    void stepPluginConfigBoundThroughThePluginRegistryStillFailsForBadConfigs() {
+        assertBindingFails("""
+                manipulations:
+                  - when: { direction: INTO_CLUSTER }
+                    then:
+                      steps:
+                        - plugin: RecordingPlugin
+                          config: { nope: x }
+                """, "Missing required creator property 'id'");
     }
 
     @Test

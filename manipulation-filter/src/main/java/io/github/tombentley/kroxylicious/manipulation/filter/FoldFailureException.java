@@ -1,0 +1,35 @@
+/*
+ * Copyright Record Manipulation Contributors.
+ *
+ * Licensed under the Apache Software License version 2.0, available at http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+package io.github.tombentley.kroxylicious.manipulation.filter;
+
+import io.github.tombentley.kroxylicious.manipulation.spi.StepFailure;
+
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+
+/**
+ * Carries a surviving {@link StepFailure} out of the fold and into the filter's failure handling. The whole
+ * partition transform fails with this exception; nothing partial is emitted. The attribution on the carried
+ * failure (step index and plugin name) identifies the step that failed.
+ */
+@SuppressFBWarnings("SE_BAD_FIELD") // the failure IS the payload of the exception; it is never serialized
+final class FoldFailureException extends RuntimeException {
+
+    private final StepFailure failure;
+
+    FoldFailureException(StepFailure failure) {
+        super("step '" + failure.pluginName() + "' (step " + failure.stepIndex() + ") failed: "
+                + failure.cause().getMessage(), failure.cause());
+        this.failure = failure;
+    }
+
+    /**
+     * {@return the failure that survived the pipeline (never null)}
+     */
+    StepFailure failure() {
+        return failure;
+    }
+}

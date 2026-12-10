@@ -30,6 +30,11 @@ import io.github.tombentley.kroxylicious.manipulation.filter.config.Then;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.TopicName;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.When;
 import io.github.tombentley.kroxylicious.manipulation.filter.service.ServiceFactory;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransform;
+import io.github.tombentley.kroxylicious.manipulation.spi.RecordTransformService;
+import io.github.tombentley.kroxylicious.manipulation.spi.TransformInitializationContext;
+import io.github.tombentley.kroxylicious.manipulation.testplugins.EchoPayload;
+import io.github.tombentley.kroxylicious.manipulation.testplugins.RecordingPlugin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -121,13 +126,183 @@ class RecordManipulationTest {
     }
 
     @Test
-    void nonEmptyStepsAreRejectedAtStartup() {
+    void stepPluginsAreResolvedAndConfiguredAtStartup() {
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "RecordingPlugin", new RecordingPlugin());
         var config = config(manipulation(when(Direction.INTO_CLUSTER),
-                new Then(null, null, List.of(new StepConfig("InjectHeader", java.util.Map.of("key", "x"))), null)));
+                new Then(null, null,
+                        List.of(new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-startup-test"))), null)));
+
+        var init = new RecordManipulation().initialize(context, config);
+
+        var steps = init.compiledManipulations().getFirst().steps();
+        assertThat(steps).hasSize(1);
+        assertThat(steps.getFirst().plugin()).isEqualTo("RecordingPlugin");
+        assertThat(steps.getFirst().transform()).isNotNull();
+        assertThat(steps.getFirst().errorPolicy().policy()).isEqualTo(ErrorPolicy.Policy.FAIL);
+        RecordingPlugin.clear("fold-startup-test");
+    }
+
+    @Test
+    void multipleMatchingStepsFlattenInConfiguredOrder() {
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "RecordingPlugin", new RecordingPlugin());
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(
+                        new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-order-a")),
+                        new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-order-b"))), null)));
+
+        var init = new RecordManipulation().initialize(context, config);
+
+        assertThat(init.compiledManipulations().getFirst().steps()).extracting(ConfiguredStep::plugin)
+                .containsExactly("RecordingPlugin", "RecordingPlugin");
+        RecordingPlugin.clear("fold-order-a");
+        RecordingPlugin.clear("fold-order-b");
+    }
+
+    @Test
+    void unknownStepPluginFailsStartup() {
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(new StepConfig("NoSuchStepPlugin", java.util.Map.of("id", "x"))), null)));
 
         assertThatThrownBy(() -> new RecordManipulation().initialize(new FakeFactoryContext(), config))
                 .isInstanceOf(PluginConfigurationException.class)
-                .hasMessageContaining("then.steps");
+                .hasMessageContaining("NoSuchStepPlugin")
+                .hasMessageContaining("step 0");
+    }
+
+    @Test
+    void stepPluginWhoseConfigureThrowsFailsStartup() {
+        RecordTransformService<Object> badPlugin = new RecordTransformService<>() {
+            @Override
+            public RecordTransform configure(Object config, TransformInitializationContext context) {
+                throw new IllegalStateException("kaboom");
+            }
+        };
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "BadPlugin", badPlugin);
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(new StepConfig("BadPlugin", java.util.Map.of())), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("BadPlugin")
+                .hasMessageContaining("failed to configure");
+    }
+
+    @Test
+    void stepPluginWhoseConfigureThrowsClosesStepsConfiguredEarlier() {
+        RecordTransformService<Object> badPlugin = new RecordTransformService<>() {
+            @Override
+            public RecordTransform configure(Object config, TransformInitializationContext context) {
+                throw new IllegalStateException("kaboom");
+            }
+        };
+        var context = new FakeFactoryContext()
+                .with(RecordTransformService.class, "RecordingPlugin", new RecordingPlugin())
+                .with(RecordTransformService.class, "BadPlugin", badPlugin);
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(
+                        new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-earlier-step")),
+                        new StepConfig("BadPlugin", java.util.Map.of())), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class);
+
+        assertThat(RecordingPlugin.state("fold-earlier-step").closeCount()).isEqualTo(1);
+        RecordingPlugin.clear("fold-earlier-step");
+    }
+
+    @Test
+    void stepPluginReturningNullTransformFailsStartup() {
+        RecordTransformService<Object> nullPlugin = new RecordTransformService<>() {
+            @Override
+            public RecordTransform configure(Object config, TransformInitializationContext context) {
+                return null;
+            }
+        };
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "NullPlugin", nullPlugin);
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(new StepConfig("NullPlugin", java.util.Map.of())), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("NullPlugin")
+                .hasMessageContaining("null");
+    }
+
+    @Test
+    void payloadScopePluginCannotBeAddressedDirectlyFromSteps() {
+        // EchoPayload is a payload-scope (L2) plugin; steps are record-scope (L1) plugins
+        var context = new FakeFactoryContext()
+                .with(io.github.tombentley.kroxylicious.manipulation.payload.PayloadTransformService.class, "EchoPayload", new EchoPayload());
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(new StepConfig("EchoPayload", java.util.Map.of())), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("EchoPayload");
+    }
+
+    @Test
+    void applyToViaAnUnknownPayloadScopePluginFailsStartup() {
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "ApplyTo", new ApplyTo());
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(applyTo("NoSuchPayloadPlugin", java.util.Map.of("message", "x"))), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("NoSuchPayloadPlugin");
+    }
+
+    @Test
+    void applyToViaARecordScopePluginFailsStartup() {
+        // RecordingPlugin is an L1 record-scope plugin; it is not a payload-scope step
+        var context = new FakeFactoryContext()
+                .with(RecordTransformService.class, "ApplyTo", new ApplyTo())
+                .with(RecordTransformService.class, "RecordingPlugin", new RecordingPlugin());
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(applyTo("RecordingPlugin", new RecordingPlugin.Config("fold-via-l1"))), null)));
+
+        assertThatThrownBy(() -> new RecordManipulation().initialize(context, config))
+                .isInstanceOf(PluginConfigurationException.class)
+                .hasMessageContaining("RecordingPlugin")
+                .hasMessageContaining("payload-scope");
+        RecordingPlugin.clear("fold-via-l1");
+    }
+
+    @Test
+    void applyToViaAPayloadScopePluginIsConfiguredAtStartup() {
+        var context = new FakeFactoryContext()
+                .with(RecordTransformService.class, "ApplyTo", new ApplyTo())
+                .with(io.github.tombentley.kroxylicious.manipulation.payload.PayloadTransformService.class, "EchoPayload", new EchoPayload());
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(applyTo("EchoPayload", new EchoPayload.Config())), null)));
+
+        var init = new RecordManipulation().initialize(context, config);
+
+        var steps = init.compiledManipulations().getFirst().steps();
+        assertThat(steps).hasSize(1);
+        assertThat(steps.getFirst().transform()).isNotNull();
+    }
+
+    @Test
+    void initCloseClosesTheConfiguredStepTransforms() {
+        var context = new FakeFactoryContext().with(RecordTransformService.class, "RecordingPlugin", new RecordingPlugin());
+        var recordManipulation = new RecordManipulation();
+        var config = config(manipulation(when(Direction.INTO_CLUSTER),
+                new Then(null, null, List.of(
+                        new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-close-a")),
+                        new StepConfig("RecordingPlugin", new RecordingPlugin.Config("fold-close-b"))), null)));
+        var init = recordManipulation.initialize(context, config);
+
+        recordManipulation.close(init);
+
+        assertThat(RecordingPlugin.state("fold-close-a").closeCount()).isEqualTo(1);
+        assertThat(RecordingPlugin.state("fold-close-b").closeCount()).isEqualTo(1);
+        RecordingPlugin.clear("fold-close-a");
+        RecordingPlugin.clear("fold-close-b");
+    }
+
+    private static StepConfig applyTo(String viaPlugin, Object viaConfig) {
+        return new StepConfig("ApplyTo", new ApplyToConfig(ApplyToConfig.Target.parse("value"), null, new ApplyToConfig.Via(viaPlugin, viaConfig)));
     }
 
     @Test

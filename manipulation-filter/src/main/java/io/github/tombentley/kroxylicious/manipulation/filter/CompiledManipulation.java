@@ -15,7 +15,6 @@ import io.kroxylicious.kafka.common.record.internal.CompressionType;
 
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
-import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
 
@@ -36,7 +35,7 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * @param compressionType recompress matched batches with this codec; null keeps the source compression
  * @param shiftTimestampBy add this delta to every record's timestamp; null keeps the timestamps
  * @param errorPolicy the error policy in effect for this manipulation
- * @param steps the ordered record-axis steps; empty for passthrough
+ * @param steps the record-axis steps, configured at startup and applied in order; empty for passthrough
  */
 public record CompiledManipulation(Direction direction,
                                    Predicate<Identity> subjectGuard,
@@ -44,7 +43,7 @@ public record CompiledManipulation(Direction direction,
                                    @Nullable CompressionType compressionType,
                                    @Nullable Duration shiftTimestampBy,
                                    ErrorPolicy errorPolicy,
-                                   List<StepConfig> steps) {
+                                   List<ConfiguredStep> steps) {
 
     /**
      * Copies the steps list defensively.

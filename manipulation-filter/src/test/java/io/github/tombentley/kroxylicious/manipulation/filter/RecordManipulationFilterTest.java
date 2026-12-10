@@ -45,7 +45,6 @@ import io.kroxylicious.testing.filter.record.RecordTestUtils;
 
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
-import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -500,17 +499,17 @@ class RecordManipulationFilterTest {
     // --- helpers -----------------------------------------------------------------------------
 
     private static RecordManipulationFilter filter(Direction direction, Predicate<String> topicMatcher,
-                                                   List<StepConfig> steps) {
+                                                   List<ConfiguredStep> steps) {
         return filter(direction, topicMatcher, steps, null, null);
     }
 
     private static RecordManipulationFilter filter(Direction direction, Predicate<String> topicMatcher,
-                                                   List<StepConfig> steps, Duration shift) {
+                                                   List<ConfiguredStep> steps, Duration shift) {
         return filter(direction, topicMatcher, steps, shift, null);
     }
 
     private static RecordManipulationFilter filter(Direction direction, Predicate<String> topicMatcher,
-                                                   List<StepConfig> steps, Duration shift,
+                                                   List<ConfiguredStep> steps, Duration shift,
                                                    CompressionType compression) {
         var manipulation = new CompiledManipulation(direction, subject -> true, topicMatcher, compression, shift,
                 new ErrorPolicy(ErrorPolicy.Policy.FAIL), steps == null ? List.of() : steps);

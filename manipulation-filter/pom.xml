@@ -28,6 +28,14 @@
             <artifactId>manipulation-records</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-spi</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-payload-spi</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.kroxylicious</groupId>
             <artifactId>kroxylicious-api</artifactId>
         </dependency>
@@ -77,6 +85,12 @@
         <dependency>
             <groupId>io.kroxylicious</groupId>
             <artifactId>kroxylicious-runtime</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Scripted/recording plugins for the fold and bridge tests; never on the proxy classpath -->
+        <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-test-plugins</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
