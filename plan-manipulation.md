@@ -580,7 +580,7 @@ behaviours (absent→skip/fail/clear, header exact name, one-level nesting enfor
 wrong-layer `via` plugin rejected at startup), drop-on-produce mid-fold rejection,
 batch axis + record pipeline compose (recompress + mask in one pass).
 
-**P8 — Error model end-to-end** (`manipulation-filter`, `manipulation-plugins`).
+**P8 — Error model end-to-end** (`manipulation-filter`, `manipulation-plugins`). *Landed* — commit `401d522`.
 `onError` policies (`fail` default; `drop` fetch-only; `respond`; `passthrough`),
 always-map YAML, direction validation at startup; `StepFailure` → policy application;
 **KIP-467 produce `respond`**: request not forwarded, all partitions `INVALID_RECORD`,
