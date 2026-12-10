@@ -729,3 +729,47 @@ Facts worth recording for future doc phases:
   plugin silently undiscovered) and that plugin jars do not shade the SPI modules.
 - Compatibility section promises additive-only evolution within an SPI major and "nothing is stable until the
   first release" — deliberately no 0.1.0 commitments while the release is deferred.
+
+## 14. SPI compatibility policy + japicmp in CI (P18, 2026-12-10)
+
+Wrote `docs/spi-compatibility.adoc`; wired the gate in CI; fixed a latent dead config in the `api-compat`
+profile. Full `mvn verify` green incl. ITs. As before, the asciidoc page has no toolchain — validated
+structurally by hand (balanced `|===`/`----` blocks, anchors resolve). Facts worth recording:
+
+- **The `api-compat` profile never ran its semver analysis.** japicmp's change-level analysis is gated on
+  `breakBuildBasedOnSemanticVersioning` itself; the pom only set
+  `breakBuildBasedOnSemanticVersioningForMajorVersionZero=true`, which merely overrides the 0.x skip
+  *inside* that gate. P4 wired the flag pair intending both. P18 sets the base flag; the binary-incompatible
+  veto (`breakBuildOnBinaryIncompatibleModifications`) was and stays unconditional — a major bump relaxes
+  only the semver classification, never the veto. Same-version SNAPSHOT builds have no change type to
+  classify, so they're judged by the binary veto alone.
+- Verified green against a synthetic local-only `0.0.0-baseline` (jars installed into ~/.m2, gate run with
+  `-Dapi.compat.reference.version=0.0.0-baseline`, dirs removed afterwards). The negative path (a real break
+  fails the build) was demonstrated in P4 (`METHOD_REMOVED`); the semver-flag delta adds classification, not a
+  new veto.
+- **The baseline is dynamic, deliberately not a pom pin.** `etc/resolve-api-compat-reference-version.sh`
+  resolves the last release: strict-semver git tag (optional leading `v`, pre-release tags ignored, highest
+  wins via `sort -V`), else the published Maven metadata for `manipulation-spi` on Central (`<release>`, or
+  highest stable `<version>` if `<release>` is absent). Tag wins over metadata. stdout carries only the
+  version; diagnostics go to stderr. Tested: temp repos with mixed tag shapes, a local HTTP stand-in for
+  Central (200/404/SNAPSHOTs-only), and the real Central (404 for our not-yet-published group ⇒ gate inert,
+  exit 0).
+- **CI failure modes are asymmetric by design**: absence of any release (no tag, 404 metadata) ⇒ inert,
+  green build; any other resolution failure (network error, unparsable metadata, HTTP ≠ 404) ⇒ the resolve
+  job fails ⇒ build never runs. Once 0.1.0 exists (tag + publish), the gate cannot be silently skipped;
+  `actions/checkout@v4` needs `fetch-depth: 0` for tags to exist in the job. Release process requirement the
+  doc calls out: tag and publish together — a tag without resolvable artifacts fails CI by design.
+- **Pre-existing break found and fixed (a93cde3)**: mycila `license-maven-plugin` doesn't know asciidoc
+  beyond `ASCIIDOC_STYLE`, which requires a **blank line after the closing `////`**; the operator reference
+  and plugin-author guide lacked it, so `license:check` (bound to `verify`) had been failing on `main` since
+  P16 — the last CI run at HEAD was red. The new shell script additionally had to satisfy `script_style`:
+  the shebang + license comment block must be the *whole* leading comment block, with documentation
+  comments placed after `set -euo pipefail` (a contiguous `#` block is read as one header and fails strict
+  matching even with correct content — mycila's `format` deletes the "extra" comment lines, which is how
+  this was pinned down). All 8 license-checked files pass.
+- Headers for the doc itself: `////` + two-space `//` lines + blank line after the closing `////`, matching
+  the other asciidoc pages and what `license:format` produces.
+- Terminology check on the doc: no bare "field" (normalized to "instance field"), no plan references,
+  no layer shorthand. Contract javadoc remains the normative text; the page defers to it, per P14/P17.
+- README's Documentation section now lists three pages (operator reference, plugin-author guide, SPI
+  compatibility policy).

@@ -861,13 +861,41 @@ Decisions made landing the phase:
   a toolchain.
 
 **P18 — SPI compatibility policy + japicmp in CI** (`docs/spi-compatibility.adoc`,
-asciidoc). Semver policy for the three API modules (`manipulation-records`,
+asciidoc). *Landed* — commit `7e1886c`. Semver policy for the three API modules (`manipulation-records`,
 `manipulation-spi`, `manipulation-payload-spi`): frozen at 0.1.0 except additive;
 `japicmp` gates in CI against the last released version; what counts as additive; how a
 release bumps the pin. CI wiring: a job resolves the last released version (git tag, or
 the published Maven metadata when no tag exists) and passes
 `-Dapi.compat.reference.version=…`; a no-op while no release exists; mandatory from
 0.1.0 onwards.
+
+Decisions made landing the phase:
+- The baseline is resolved dynamically, never pinned in the pom (as the phase always implied):
+  the `api-compat-reference` CI job runs `etc/resolve-api-compat-reference-version.sh`
+  (strict-semver git tag, optional leading `v`, pre-releases ignored; else the published
+  Maven metadata for `manipulation-spi` on Central; tag wins over metadata). There is no pin
+  to bump — cutting 0.1.0 (tag + publish) activates the gate for the next CI run by itself.
+  Resolution failure once any release exists is fatal by design ("mandatory from 0.1.0
+  onwards"), not a silent skip; only complete absence of a release yields a gate-free build.
+  `fetch-depth: 0` in the job is load-bearing (tags are not fetched by default).
+- The pre-existing `breakBuildBasedOnSemanticVersioningForMajorVersionZero=true` was dead
+  config — japicmp's change-level analysis is gated on `breakBuildBasedOnSemanticVersioning`,
+  which was never set. The base flag is now set too, so the 0.x line gets the post-1.0
+  change-level analysis. The binary-incompatible veto remains unconditional. Verified green
+  against a synthetic local-only identical `0.0.0-baseline` (installed, checked, then removed).
+- The doc covers what the gate cannot see (semantic/contract changes — review-enforced),
+  what counts as additive (incl. the sealed-`StepOutcome` exemption, the enum-constant
+  caveat, and the abstract-method-on-implemented-interface rule), running the gate locally
+  (never with the project's own version), and the deliberate breaking-on-purpose path
+  (major bump; the binary veto is relaxed only by an explicit reviewed profile change or a
+  justified `-Djapicmp.skip=true` on the release build).
+- Also fixed in `a93cde3` (the phase commit depends on it): the mycila license check —
+  part of `verify` — had been red on `main` since P16 (asciidoc header blocks need a blank
+  line after the closing `////`; the new shell script needed a standalone leading comment
+  block). All 8 license-checked files pass; full `mvn verify` is green including the ITs.
+- `docs/spi-compatibility.adoc` is linked from the README; asciidoc validated structurally
+  by hand (balanced blocks, anchors resolve) as in P16/P17. No plan references; terminology
+  consistent with the other pages.
 
 **P19 — Dependency-upgrade playbook** (`docs/upgrading-kroxylicious.adoc`, asciidoc).
 How to bump `kroxylicious.version`: the single-property change; what drifts (the internal
