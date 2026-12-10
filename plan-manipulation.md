@@ -601,23 +601,33 @@ contract (§3 principle 6): attribution guarantees (step index + plugin name tra
 `StepFailure`), propagation/absorption precedence, and explicit must-not-assume clauses
 (exception types and wrapping unspecified); internals stay in comments.
 
-**P9 — Memory budget** (`manipulation-budget`, `manipulation-filter`, `manipulation-records`).
-`InflightBudget`: async byte-permit pool, CAS fast path, FIFO waiter queue, oversized-item
+**P9 — Memory budget** (`manipulation-budget`, `manipulation-filter`, `manipulation-records`). *Landed* — commit `3106e83`.
+`InflightBudget`: async byte-permit pool, CAS fast path limited to when no waiter is queued
+(a newcomer never leapfrogs the FIFO; the non-atomic check-and-reserve is closed with a
+double-check and a rollback hand-back), FIFO waiter queue, oversized-item
 rule (admit an item only when the pool is genuinely idle), grants complete wherever
 release happens (callers marshal onto the assembly executor), idempotent release;
 no true-up in v1 (generous multiplier, Layer B as the backstop). **Layer A**: filter
-acquires `compressed × decompressionMultiplier` (+ output growth factor) per message
-before work begins, releases in `whenComplete` around the whole operation (including
-forwarding) — enforcing via the existing `handleDeferredStage` autoRead pause = client
-throttle. **Layer B**: counting cap at decode time (`CountingLimitInputStream`-style on
-`recordInputStream`, plus `maxRecordsPerBatch`); exceeding ⇒ transform fails fast.
-**Layer C**: the P2 issue-gate fix (already landed) + optionally engine-level acquisition
-in `openNext` via `TransformOptions.budget` — marked stretch goal, may defer.
-Config block `resourceControl: { inflightBudgetBytes, perConnectionBudgetBytes (optional),
-decompressedBatchLimitBytes, maxRecordsPerBatch, decompressionMultiplier,
-expansionMultiplier }`, one process-wide instance (filter factory creates it or looks up
-a well-known shared service), metrics (permits held, acquire waiters, wait time,
-releases). *Tests*: budget pool unit tests (contention, FIFO order, oversized item,
+acquires a saturating per-batch estimate (compressed × decompressionMultiplier, uncompressed
+exact, × expansionMultiplier) per message before work begins, releases in `whenComplete`
+around the whole operation (including forwarding) — enforcing via the existing
+`handleDeferredStage` autoRead pause = client throttle. Unmatched messages are never charged.
+**Layer B**: caps at decode time enforced during streaming decode (`maxDecompressedBatchBytes`,
+default 64 MiB; `maxRecordsPerBatch`, default 10,000) rather than by wrapping `recordInputStream`
+— upstream `iterator()` materializes the whole decompressed list inside the call, so a wrapped
+stream would be both too late and a double decompression; the streaming path bounds decode as it
+is read, for compressed and uncompressed batches alike. Exceeding ⇒ the transform fails fast with
+`DecompressionLimitException` (unattributable ⇒ `fail` semantics, even under `onError: passthrough`).
+**Layer C**: deferred (issue-gate fix already landed in P2; engine-level acquisition in `openNext`
+via `TransformOptions.budget` not implemented — it was marked stretch, may defer).
+Config block `resourceControl: { inflightBudgetBytes, decompressedBatchLimitBytes,
+maxRecordsPerBatch, decompressionMultiplier, expansionMultiplier }` — `perConnectionBudgetBytes`
+is deliberately absent in 0.1.0 (unknown keys are rejected at binding; global FIFO only, nested
+per-connection acquisition deferred). Sizes are compact binary sizes (`512Ki`, `128Mi`, `1Gi`) —
+the proxy has no byte-size type. One process-wide instance, created by the filter factory.
+Metrics (permits held, acquire waiters, wait time, releases): `manipulation.budget.permits_held`,
+`manipulation.budget.waiters`, `manipulation.budget.acquire_wait` (timer), `manipulation.budget.releases`.
+*Tests*: budget pool unit tests (contention, FIFO order, oversized item,
 double-release, no starvation); decode-bomb test (hand-built snappy/zstd payload just
 under/over the cap); fault-injection test with a 1-record budget and a slow plugin
 asserting work serializes, nothing is dropped, budget is released on failure, and the
