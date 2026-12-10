@@ -813,10 +813,30 @@ Decisions made landing the phase:
   gained a `foreign` mode; the three new tests cover ordering under scrambled completion,
   the already-complete fast path, and exceptional completion through the hop.
 
-**P16 — Operator reference** (`docs/operator-reference.adoc`, asciidoc). Full config
+**P16 — Operator reference** (`docs/operator-reference.adoc`, asciidoc). *Landed* — commit `3fad057`. Full config
 schema incl. `resourceControl` and the `onError` table; the direction × policy matrix;
 fail-closed semantics; budget sizing guidance (what to set, how to observe the budget
 metrics, when to raise or lower); linked from the README.
+
+Decisions made landing the phase:
+- The page is standalone prose: no plan references, no layer shorthand — operator-facing
+  terminology only (record-scope/payload-scope steps as configured in `steps:`/`via:`).
+- Installing section covers the jar set and the unshaded third-party deps the JSON plugins
+  need (`json-path`, `zjsonpatch` and transitives), and the `kroxylicious.version` pin an
+  operator must match against their deployment.
+- The `manipulation.errors` counter's real semantics are documented precisely: once per
+  record absorbed by the terminal policy (`passthrough`/`drop`), once per failed partition
+  under `fail`/`respond`; `OnError`-absorbed failures are not counted (only the terminal
+  policy is), and a failure unattributable to a step (decode-cap trip, engine failure)
+  always fails the message regardless of policy.
+- Sizing guidance is anchored to the mechanism: `permits_held`/`waiters`/`acquire_wait` and
+  the ~20 s deferred-stage backstop; the oversized-item rule (admitted only on an idle
+  pool, never rejected) is documented as behaviour, not as a tuning knob.
+- Client-visible `respond` behaviour documented the way the ITs assert it:
+  `InvalidRecordException` / `UnknownServerException`; `recordErrors` not exposed by Java
+  clients.
+- No asciidoc toolchain exists in the build; the page is validated structurally by hand
+  (balanced blocks, anchors resolve) until the docs get a toolchain.
 
 **P17 — Plugin-author guide** (`docs/plugin-author-guide.adoc`, asciidoc). The P4/P5
 package-info contracts made prose: record-scope (L1) and payload-scope (L2) concepts,

@@ -677,3 +677,30 @@ transform is under no obligation to be future-backed, so that call could throw
   `marshal()` method and describes the mechanism, not a promise to plugin authors.
 
 `mvn -B -ntp -pl manipulation-records verify` green (incl. checkstyle/spotbugs).
+
+## 12. Operator reference (P16, 2026-12-10)
+
+Wrote `docs/operator-reference.adoc` (standalone asciidoc; no toolchain in the build, validated
+structurally by hand — balanced `|===`/`----` blocks, anchors resolve). README gained a
+"Documentation" section linking it. Facts worth recording for future doc phases:
+
+- `manipulation.errors` is **not** a per-record counter: it increments once per record absorbed by the
+  terminal policy (`passthrough`/`drop`, via the fold's `FailureReporter`) and once per failed partition
+  under `fail`/`respond` (via `RecordManipulationFilter.transformPartitions`' `handle`). A failure absorbed
+  mid-fold by the `OnError` plugin produces **no** log or metric — only terminal-policy absorption is
+  reported. The operator page documents this; do not "fix" the counting casually (observability of OnError
+  absorptions is a possible follow-up, needs a design decision).
+- `manipulation.records` increments once per record entering the fold; `name_mapping_failures` covers
+  produce v13+/fetch v13+ topic-id→name resolution failures (topic left untouched).
+- The proxy registers a Prometheus `MeterRegistry` with the micrometer global registry
+  (`MeterRegistries`), so our `globalRegistry` meters are exported on the proxy's Prometheus endpoint as-is
+  (subject to micrometer's name translation).
+- The `json-path` (`com.jayway`) and `zjsonpatch` (`com.flipkart`) dependencies of the JSON module are
+  **not shaded** — an operator classpath needs them (plus transitives, e.g. `json-smart`) in addition
+  to our jars. The proxy provides Jackson 2 and SLF4J.
+- `respond` (produce) short-circuit: every partition errored fail-closed (`INVALID_RECORD` if any failure
+  in the request is permanent, else `UNKNOWN_SERVER_ERROR`); guilty permanent-failure partitions carry one
+  `recordErrors` entry (record's 0-based position within its batch), requiring produce v8+. Java clients do
+  not expose `recordErrors` (per the P13 IT decisions) — the page documents the exception surface only.
+- Decode-cap trips are unattributable engine failures → `fail` semantics even under `onError: passthrough`.
+- Legacy-format (magic < 2) batches with non-keep edits fail the transform (P2 decision); documented.
