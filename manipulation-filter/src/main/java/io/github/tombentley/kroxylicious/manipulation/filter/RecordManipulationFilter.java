@@ -63,7 +63,7 @@ import static org.slf4j.LoggerFactory.getLogger;
  *
  * <p>Resource control: a message that matches a manipulation is processed only after reserving an estimated
  * number of bytes from a process-wide inflight budget (compressed batches reserved at
- * {@code compressed × decompressionMultiplier}, plus headroom for the encoded output); the reservation is released
+ * {@code compressed × compressionRatio}, plus headroom for the encoded output); the reservation is released
  * when the whole operation — transformation and forwarding alike — completes. When the budget is exhausted the
  * returned future does not complete yet, so the proxy pauses reading from the client (or the broker) until
  * capacity is released — over-subscription throttles, it never fails a record and never grows memory without
@@ -365,8 +365,8 @@ public final class RecordManipulationFilter implements
      */
     private <T> CompletionStage<T> withBudget(List<PartitionWorkItem> workItems, Supplier<CompletionStage<T>> body) {
         var resourceControl = init.resourceControl();
-        long charge = MessageCharge.of(workItems, resourceControl.decompressionMultiplier(),
-                resourceControl.expansionMultiplier());
+        long charge = MessageCharge.of(workItems, resourceControl.compressionRatio(),
+                resourceControl.outputToInputSizeRatio());
         return budget.acquire(charge)
                 .thenComposeAsync(permit -> body.get()
                         .whenComplete((result, error) -> permit.close()), options.executor());

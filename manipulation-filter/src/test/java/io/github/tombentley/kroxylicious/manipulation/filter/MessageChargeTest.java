@@ -20,8 +20,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Tests the reservation estimate charged to the inflight budget per message: uncompressed batches reserve their
- * exact size, compressed batches reserve {@code compressed × decompressionMultiplier}, the total is multiplied by
- * {@code expansionMultiplier}, and everything saturates rather than overflowing.
+ * exact size, compressed batches reserve {@code compressed × compressionRatio}, the total is multiplied by
+ * {@code outputToInputSizeRatio}, and everything saturates rather than overflowing.
  */
 class MessageChargeTest {
 
@@ -40,7 +40,7 @@ class MessageChargeTest {
     }
 
     @Test
-    void snappyBatchReservesCompressedBytesTimesBothMultipliers() {
+    void snappyBatchReservesCompressedBytesTimesBothRatios() {
         MemoryRecords records = MemoryRecords.withRecords(0L, Compression.snappy().build(),
                 new SimpleRecord(100L, "k0".getBytes(UTF_8), new byte[4096]),
                 new SimpleRecord(101L, "k1".getBytes(UTF_8), new byte[4096]));
@@ -52,7 +52,7 @@ class MessageChargeTest {
     }
 
     @Test
-    void zstdBatchReservesCompressedBytesTimesBothMultipliers() {
+    void zstdBatchReservesCompressedBytesTimesBothRatios() {
         MemoryRecords records = MemoryRecords.withRecords(0L, Compression.zstd().build(),
                 new SimpleRecord(100L, "k0".getBytes(UTF_8), new byte[8192]));
 
@@ -70,7 +70,7 @@ class MessageChargeTest {
         long uncompressedCharge = MessageCharge.of(workItems(mixed), DECOMPRESSION, EXPANSION);
         long headroomOnlyCharge = MessageCharge.of(workItems(mixed), DECOMPRESSION, 1.0);
 
-        // with expansionMultiplier == 1 the estimate is just the decode-side sum
+        // with outputToInputSizeRatio == 1 the estimate is just the decode-side sum
         assertThat(uncompressedCharge).isEqualTo(headroomOnlyCharge * 2);
     }
 

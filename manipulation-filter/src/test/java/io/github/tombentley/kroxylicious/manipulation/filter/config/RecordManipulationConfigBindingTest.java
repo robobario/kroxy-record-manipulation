@@ -415,8 +415,8 @@ class RecordManipulationConfigBindingTest {
         assertThat(config.resourceControl().inflightBudgetBytes()).isEqualTo(ResourceControl.DEFAULT_INFLIGHT_BUDGET_BYTES);
         assertThat(config.resourceControl().decompressedBatchLimitBytes()).isEqualTo(ResourceControl.DEFAULT_DECOMPRESSED_BATCH_LIMIT_BYTES);
         assertThat(config.resourceControl().maxRecordsPerBatch()).isEqualTo(ResourceControl.DEFAULT_MAX_RECORDS_PER_BATCH);
-        assertThat(config.resourceControl().decompressionMultiplier()).isEqualTo(ResourceControl.DEFAULT_DECOMPRESSION_MULTIPLIER);
-        assertThat(config.resourceControl().expansionMultiplier()).isEqualTo(ResourceControl.DEFAULT_EXPANSION_MULTIPLIER);
+        assertThat(config.resourceControl().compressionRatio()).isEqualTo(ResourceControl.DEFAULT_COMPRESSION_RATIO);
+        assertThat(config.resourceControl().outputToInputSizeRatio()).isEqualTo(ResourceControl.DEFAULT_OUTPUT_TO_INPUT_SIZE_RATIO);
     }
 
     @Test
@@ -426,16 +426,16 @@ class RecordManipulationConfigBindingTest {
                   inflightBudgetBytes: 256Mi
                   decompressedBatchLimitBytes: 32Mi
                   maxRecordsPerBatch: 500
-                  decompressionMultiplier: 6.5
-                  expansionMultiplier: 1.5
+                  compressionRatio: 6.5
+                  outputToInputSizeRatio: 1.5
                 manipulations: []
                 """);
 
         assertThat(config.resourceControl().inflightBudgetBytes()).isEqualTo(256L * 1024 * 1024);
         assertThat(config.resourceControl().decompressedBatchLimitBytes()).isEqualTo(32L * 1024 * 1024);
         assertThat(config.resourceControl().maxRecordsPerBatch()).isEqualTo(500);
-        assertThat(config.resourceControl().decompressionMultiplier()).isEqualTo(6.5);
-        assertThat(config.resourceControl().expansionMultiplier()).isEqualTo(1.5);
+        assertThat(config.resourceControl().compressionRatio()).isEqualTo(6.5);
+        assertThat(config.resourceControl().outputToInputSizeRatio()).isEqualTo(1.5);
     }
 
     @Test
@@ -500,19 +500,19 @@ class RecordManipulationConfigBindingTest {
     }
 
     @Test
-    void resourceControlRejectsMultiplierBelowOne() {
+    void resourceControlRejectsRatioBelowOne() {
         assertBindingFails("""
-                resourceControl: { decompressionMultiplier: 0.5 }
+                resourceControl: { compressionRatio: 0.5 }
                 manipulations: []
-                """, "decompressionMultiplier");
+                """, "compressionRatio");
     }
 
     @Test
-    void resourceControlRejectsNaNMultiplier() {
+    void resourceControlRejectsNaNRatio() {
         assertBindingFails("""
-                resourceControl: { expansionMultiplier: .NaN }
+                resourceControl: { outputToInputSizeRatio: .NaN }
                 manipulations: []
-                """, "expansionMultiplier");
+                """, "outputToInputSizeRatio");
     }
 
     @Test

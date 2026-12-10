@@ -25,8 +25,8 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *     inflightBudgetBytes: 128Mi
  *     decompressedBatchLimitBytes: 64Mi
  *     maxRecordsPerBatch: 10000
- *     decompressionMultiplier: 4.0
- *     expansionMultiplier: 2.0
+ *     compressionRatio: 4.0
+ *     outputToInputSizeRatio: 2.0
  *   services:
  *     - name: registry
  *       type: SomeService

@@ -17,11 +17,11 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *
  * <pre>{@code
  * resourceControl:
- *   inflightBudgetBytes: 128Mi          # optional, this is the default
- *   decompressedBatchLimitBytes: 64Mi   # optional, this is the default
- *   maxRecordsPerBatch: 10000           # optional, this is the default
- *   decompressionMultiplier: 4.0        # optional, this is the default
- *   expansionMultiplier: 2.0            # optional, this is the default
+ *   inflightBudgetBytes: 128Mi            # optional, this is the default
+ *   decompressedBatchLimitBytes: 64Mi     # optional, this is the default
+ *   maxRecordsPerBatch: 10000             # optional, this is the default
+ *   compressionRatio: 4.0                 # optional, this is the default
+ *   outputToInputSizeRatio: 2.0           # optional, this is the default
  * }</pre>
  *
  * <p>Sizes are compact binary sizes ({@code 512Ki}, {@code 128Mi}, {@code 1Gi}, {@code 1Ti}, {@code 512B}) —
@@ -37,21 +37,23 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  *                                    materialized. Defaults to {@link #DEFAULT_DECOMPRESSED_BATCH_LIMIT_BYTES}
  * @param maxRecordsPerBatch the hard cap on how many records a batch may declare or contain; a batch over the cap
  *                           fails the transform. Defaults to {@link #DEFAULT_MAX_RECORDS_PER_BATCH}
- * @param decompressionMultiplier the reservation factor applied to compressed batches when estimating a message's
- *                                footprint: {@code compressedSize × decompressionMultiplier} is reserved. Snappy,
- *                                LZ4 and ZSTD on JSON-ish payloads typically decompress 3–5×; must be at least 1.
- *                                Defaults to {@link #DEFAULT_DECOMPRESSION_MULTIPLIER}
- * @param expansionMultiplier the reservation headroom for the encoded output, applied on top of the decode-side
- *                            estimate: the total reservation per message is
- *                            {@code saturating(Σ per-batch estimate) × expansionMultiplier}. Must be at least 1.
- *                            Defaults to {@link #DEFAULT_EXPANSION_MULTIPLIER}
+ * @param compressionRatio the reservation factor for compressed batches: a message reserves
+ *                         {@code compressedSize × compressionRatio} per compressed batch. Snappy, LZ4 and ZSTD on
+ *                         JSON-ish payloads typically expand 3–5×. Must be at least 1 (a smaller reading would
+ *                         under-reserve). Defaults to {@link #DEFAULT_COMPRESSION_RATIO}
+ * @param outputToInputSizeRatio the reservation factor applied to the decode-side estimate (after
+ *                               {@code compressionRatio}): a message's reservation is
+ *                               {@code saturating(Σ per-batch estimate) × outputToInputSizeRatio}, covering the
+ *                               encoded output (recompression growth, framing copies). Note the factor multiplies
+ *                               the decode-side estimate, not the raw wire bytes. Must be at least 1.
+ *                               Defaults to {@link #DEFAULT_OUTPUT_TO_INPUT_SIZE_RATIO}
  */
 public record ResourceControl(
                               @Nullable @JsonDeserialize(using = ByteSizes.Deserializer.class) Long inflightBudgetBytes,
                               @Nullable @JsonDeserialize(using = ByteSizes.Deserializer.class) Long decompressedBatchLimitBytes,
                               @Nullable Integer maxRecordsPerBatch,
-                              @Nullable Double decompressionMultiplier,
-                              @Nullable Double expansionMultiplier) {
+                              @Nullable Double compressionRatio,
+                              @Nullable Double outputToInputSizeRatio) {
 
     /** The default for {@code inflightBudgetBytes}: 128 MiB. */
     public static final long DEFAULT_INFLIGHT_BUDGET_BYTES = 128L * 1024 * 1024;
@@ -59,10 +61,10 @@ public record ResourceControl(
     public static final long DEFAULT_DECOMPRESSED_BATCH_LIMIT_BYTES = 64L * 1024 * 1024;
     /** The default for {@code maxRecordsPerBatch}. */
     public static final int DEFAULT_MAX_RECORDS_PER_BATCH = 10_000;
-    /** The default for {@code decompressionMultiplier}. */
-    public static final double DEFAULT_DECOMPRESSION_MULTIPLIER = 4.0;
-    /** The default for {@code expansionMultiplier}. */
-    public static final double DEFAULT_EXPANSION_MULTIPLIER = 2.0;
+    /** The default for {@code compressionRatio}. */
+    public static final double DEFAULT_COMPRESSION_RATIO = 4.0;
+    /** The default for {@code outputToInputSizeRatio}. */
+    public static final double DEFAULT_OUTPUT_TO_INPUT_SIZE_RATIO = 2.0;
 
     /**
      * The defaults, resolved (all members non-null, equal to the documented defaults).
@@ -71,15 +73,15 @@ public record ResourceControl(
 
     /**
      * Applies the documented defaults and validates the values.
-     * @throws IllegalArgumentException if a budget or limit is less than 1, or a multiplier is less than 1
+     * @throws IllegalArgumentException if a budget or limit is less than 1, or a ratio is less than 1
      *         (or not a finite number)
      */
     public ResourceControl {
         inflightBudgetBytes = inflightBudgetBytes != null ? inflightBudgetBytes : DEFAULT_INFLIGHT_BUDGET_BYTES;
         decompressedBatchLimitBytes = decompressedBatchLimitBytes != null ? decompressedBatchLimitBytes : DEFAULT_DECOMPRESSED_BATCH_LIMIT_BYTES;
         maxRecordsPerBatch = maxRecordsPerBatch != null ? maxRecordsPerBatch : DEFAULT_MAX_RECORDS_PER_BATCH;
-        decompressionMultiplier = decompressionMultiplier != null ? decompressionMultiplier : DEFAULT_DECOMPRESSION_MULTIPLIER;
-        expansionMultiplier = expansionMultiplier != null ? expansionMultiplier : DEFAULT_EXPANSION_MULTIPLIER;
+        compressionRatio = compressionRatio != null ? compressionRatio : DEFAULT_COMPRESSION_RATIO;
+        outputToInputSizeRatio = outputToInputSizeRatio != null ? outputToInputSizeRatio : DEFAULT_OUTPUT_TO_INPUT_SIZE_RATIO;
 
         if (inflightBudgetBytes < 1) {
             throw new IllegalArgumentException("resourceControl.inflightBudgetBytes must be at least 1 byte (was " + inflightBudgetBytes + ")");
@@ -91,11 +93,11 @@ public record ResourceControl(
             throw new IllegalArgumentException("resourceControl.maxRecordsPerBatch must be at least 1 (was " + maxRecordsPerBatch + ")");
         }
         // NaN fails every ordered comparison; the negation form rejects it along with values below 1
-        if (!(decompressionMultiplier >= 1.0) || Double.isInfinite(decompressionMultiplier)) {
-            throw new IllegalArgumentException("resourceControl.decompressionMultiplier must be at least 1 and finite (was " + decompressionMultiplier + ")");
+        if (!(compressionRatio >= 1.0) || Double.isInfinite(compressionRatio)) {
+            throw new IllegalArgumentException("resourceControl.compressionRatio must be at least 1 and finite (was " + compressionRatio + ")");
         }
-        if (!(expansionMultiplier >= 1.0) || Double.isInfinite(expansionMultiplier)) {
-            throw new IllegalArgumentException("resourceControl.expansionMultiplier must be at least 1 and finite (was " + expansionMultiplier + ")");
+        if (!(outputToInputSizeRatio >= 1.0) || Double.isInfinite(outputToInputSizeRatio)) {
+            throw new IllegalArgumentException("resourceControl.outputToInputSizeRatio must be at least 1 and finite (was " + outputToInputSizeRatio + ")");
         }
     }
 }

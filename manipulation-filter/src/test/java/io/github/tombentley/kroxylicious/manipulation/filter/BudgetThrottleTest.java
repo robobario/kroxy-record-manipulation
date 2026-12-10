@@ -176,8 +176,8 @@ class BudgetThrottleTest {
         var items = List.of(new PartitionWorkItem(TOPIC, 0, probe, List.of(), r -> {
         }, c -> {
         }));
-        long charge = MessageCharge.of(items, ResourceControl.DEFAULT_DECOMPRESSION_MULTIPLIER,
-                ResourceControl.DEFAULT_EXPANSION_MULTIPLIER);
+        long charge = MessageCharge.of(items, ResourceControl.DEFAULT_COMPRESSION_RATIO,
+                ResourceControl.DEFAULT_OUTPUT_TO_INPUT_SIZE_RATIO);
         assertThat(charge).isPositive();
         return charge;
     }

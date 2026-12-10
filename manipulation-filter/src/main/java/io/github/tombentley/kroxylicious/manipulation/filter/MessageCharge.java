@@ -19,9 +19,9 @@ import io.kroxylicious.kafka.common.record.internal.MutableRecordBatch;
  * usage will do. Precision only wastes capacity; correctness only needs the bound.
  *
  * <p>Per partition, the records' batches are summed. A compressed batch reserves
- * {@code compressedSize × decompressionMultiplier} (the compressed size is known up front; the multiplier covers
+ * {@code compressedSize × compressionRatio} (the compressed size is known up front; the ratio covers
  * the decode); an uncompressed batch reserves its exact size. The total is then multiplied by
- * {@code expansionMultiplier} to cover the encoded output. Everything saturates at {@code Long.MAX_VALUE}.</p>
+ * {@code outputToInputSizeRatio} to cover the encoded output. Everything saturates at {@code Long.MAX_VALUE}.</p>
  */
 final class MessageCharge {
 
@@ -34,27 +34,27 @@ final class MessageCharge {
     /**
      * {@return the estimated reservation for the given work items, in bytes}
      */
-    static long of(List<PartitionWorkItem> workItems, double decompressionMultiplier, double expansionMultiplier) {
+    static long of(List<PartitionWorkItem> workItems, double compressionRatio, double outputToInputSizeRatio) {
         long decodeSide = 0;
         for (PartitionWorkItem item : workItems) {
-            decodeSide = saturatingAdd(decodeSide, estimateRecords(item.records(), decompressionMultiplier));
+            decodeSide = saturatingAdd(decodeSide, estimateRecords(item.records(), compressionRatio));
         }
-        return saturatingMultiply(decodeSide, expansionMultiplier);
+        return saturatingMultiply(decodeSide, outputToInputSizeRatio);
     }
 
-    private static long estimateRecords(BaseRecords records, double decompressionMultiplier) {
+    private static long estimateRecords(BaseRecords records, double compressionRatio) {
         if (records instanceof MemoryRecords memoryRecords) {
             // The batches are walked without decoding: only headers are read here.
             long sum = 0;
             for (MutableRecordBatch batch : memoryRecords.batches()) {
                 long size = batch.sizeInBytes();
-                sum = saturatingAdd(sum, saturatingMultiply(size, batch.isCompressed() ? decompressionMultiplier : 1.0));
+                sum = saturatingAdd(sum, saturatingMultiply(size, batch.isCompressed() ? compressionRatio : 1.0));
             }
             return sum;
         }
         // Not a MemoryRecords (never happens on the wire in this proxy): fall back to the compressed-size heuristic
         // for the whole thing rather than fail the message.
-        return saturatingMultiply(records.sizeInBytes(), decompressionMultiplier);
+        return saturatingMultiply(records.sizeInBytes(), compressionRatio);
     }
 
     private static long saturatingAdd(long a, long b) {
