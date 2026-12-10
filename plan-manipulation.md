@@ -480,12 +480,12 @@ window bound incl. one oversized batch, batch ordinal assignment); add the
 **encode/splice scaffolding tests borrowed from `RecordFramesTest` for the non-compressed
 case, deferred from P1**; property-style test
 that `resolve()` output (P3) matches encoder output once P3 lands — held for P3.
-Also fold in the legacy-format decision recorded in `notes.md` §1: the investigation's
+Also fold in the legacy-format decision: the investigation's
 `BatchEncoder.encode` copies `magic < V2` batches verbatim, which would silently discard
 any edits computed for them — decide deliberately (fail closed with attribution when a
 legacy batch carries a non-keep edit, or passthrough with metric + WARN) rather than
-inherit the silent discard. *(Done: fail closed with attribution, per the notes.md §1
-recommendation.)* The javadoc audit and the worked package-info example (§3 principle 6)
+inherit the silent discard. *(Done: fail closed with attribution; the default is under
+review — see issue #2.)* The javadoc audit and the worked package-info example (§3 principle 6)
 are tracked in P14.
 
 **P3 — Edit algebra** (`manipulation-records`). *Landed* — commit `5edc84f`.
@@ -781,7 +781,7 @@ standard; spot-fix only if a violation surfaces in passing).
 
 Decisions made landing the phase:
 - No plan references or layer shorthand existed anywhere — the P1–P13 javadoc was written
-  to the standard; the fixes were small and surgical (see notes.md §10). The one outright
+  to the standard; the fixes were small and surgical. The one outright
   error found: `BatchView.batchOrdinal()` was documented as the KIP-467 `recordErrors`
   `batchIndex` — it is not (that names a record's position within its batch); reworded to
   diagnostics-only with a must-not-assume clause.
