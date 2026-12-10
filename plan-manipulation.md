@@ -645,7 +645,7 @@ option via `HeaderEdits`. Demonstrates L1 + header fold interacting with record-
 stages. *Tests*: inject/replace/first/last semantics, composition with a value-step in
 one fold, ITs cover client-visible effect in P13.
 
-**P11 — Useful plugins: JSON format** (`manipulation-format-json`).
+**P11 — Useful plugins: JSON format** (`manipulation-format-json`). *Landed* — commit `9efefc8`.
 Jackson-2-backed `PayloadCodec<JsonNode>` (+ `CodecTag("json", null)` — schemaless)
 passed through the L2 SPI; **`JsonRemoveProperties`**: `remove: ["<json-path>", ...]`
 (JSONPath, compiled once at configure), removes matching properties, no-op on miss,
@@ -654,6 +654,30 @@ clear error on non-JSON payload ("payload is not JSON"); tree-carry identity pat
 zero-marshal counter. *Tests*: nested removal, property removal inside arrays, missing path,
 type-mismatched path, invalid JSON error message, identity no-op keeps bytes (splice
 preserved), conformance kit passes, big-doc sanity.
+
+Decisions made landing the phase:
+- Jackson 2, as sketched (§7) — the proxy classpath already carries Jackson 2.22.3
+  and a second major Jackson line is not justified while the conformance kit shows
+  tree identity parity with Jackson 2.
+- JSONPath via `com.jayway.jsonpath:json-path` 2.9.0 (new third-party dependency;
+  `JacksonJsonNodeJsonProvider` works directly on `JsonNode` trees). It needs
+  `slf4j-api` (already provided by the proxy) and, transitively, `json-smart`.
+- "No-op on miss" is implemented with `Option.SUPPRESS_EXCEPTIONS`: a path that
+  matches nothing — absent property at any depth, or a path segment whose shape does
+  not fit the document (e.g. `$.card.cvv` with `card` a string) — is a no-op, so a
+  mismatch is never an error. A record fails only when the payload cannot be parsed
+  as JSON (or evaluation itself raises, e.g. a throwing filter expression); those
+  failures still fail the partition under the configured `onError` policy. If
+  fail-closed on shape mismatch is ever wanted instead, the change is one line
+  (options) plus javadoc and one test.
+- Change detection is `deepCopy` + `JsonNode.equals` rather than in-place edits, so a
+  carried tree is never mutated in place (contract: trees may be retained elsewhere)
+  and "no change" is reference-identical `member` (splice preserved).
+- Paths must start with `$` (rejected at startup otherwise); matched array indices /
+  wildcards delete the element, shrinking the array.
+- Verified end-to-end through the real proxy machinery as a scratch check (produce
+  path, `ApplyTo` → `JsonRemoveProperties`, cvv removed, non-JSON record fails the
+  partition), then reverted; the durable client-visible proof is P13.
 
 **P12 — (optional) `JsonApplyPatch`** (`manipulation-format-json`).
 RFC 6902 JSON Patch via `jackson-jsonpatch`; same plugin shape as JsonRemoveProperties;
@@ -740,9 +764,10 @@ small. P13 validates everything against reality.
 - **Throughput vs ordering**: in-order emission is mandatory; a slow record
   head-of-line blocks its batch and everything after it on that connection. Accepted
   (Kafka ordering semantics); bounded by the budget.
-- **Jackson 2 vs 3** for `manipulation-format-json`: Jackson 2 for interop with the
-  rest of the JVM Kafka ecosystem; Jackson 3 possible later behind the same codec id —
-  decide in P11 after a spike (proof: tree identity parity).
+- **Jackson 2 vs 3** for `manipulation-format-json`: decided in P11 — Jackson 2,
+  for interop with the rest of the JVM Kafka ecosystem and because the proxy classpath
+  already carries Jackson 2.22.3. Jackson 3 possible later behind the same codec id;
+  the conformance kit is the guard for any swap.
 - **L2 SPI publication timing**: L2 ships with the first format plugin (P11), not
   before — avoids publishing an unvalidated seam. (The "publish L2 only after a second
   format exists" note from `../kroxy-dm/plan-spi-layers.md` is adapted: here the first format
