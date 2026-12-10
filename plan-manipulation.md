@@ -6,7 +6,8 @@ and supersedes `../kroxy-dm/plan-spi.md` (SPI v1 sketch),
 here) and `../kroxy-dm/plan-allocation.md` (memory-accounting design), together with
 the still-pertinent findings from the original architecture review. Sections 8 and 9 map
 the source material onto this plan. The explorative work this plan is based on lives in
-`../kroxy-dm` (branch `record-manipulation-plans`).
+`../kroxy-dm` (branch `record-manipulation-plans`). The former single P14 (hardening, docs,
+release) was split into P14–P19 on 2026-12-10; the release content was deferred (see §5).
 
 The project implements a Kroxylicious **filter plugin** plus its **own SPIs** for
 record manipulation: per-record transforms, composable payload transforms (one per record member),
@@ -517,7 +518,7 @@ behaviour. Also landed as part of the phase: `TransformException` is final with 
 `RecordEdit.resolve()`); the sealed `StepOutcome` is documented as fixed for the lifetime
 of an SPI major version; the `api-compat` japicmp profile is wired (activates on
 `-Dapi.compat.reference.version=<released>`; only the API modules opt in). CI passes the
-last released version from 0.1.0 onwards (P14). *Tests*: compile-level API tests (service loader wiring), javadoc lint;
+last released version from 0.1.0 onwards (P18). *Tests*: compile-level API tests (service loader wiring), javadoc lint;
 `japicmp` baseline established from day one so accidental API breaks fail the build.
 
 **P5 — L2 SPI module** (`manipulation-payload-spi`). *Landed* — commit `b74d72d`.
@@ -769,33 +770,73 @@ Decisions made landing the phase:
   does), never from a stale `~/.m2` — the installed 0.1.0-SNAPSHOTs can lag the working
   tree (observed: services file missing `InjectHeader`, startup NPE-style confusion).
 
-**P14 — Hardening, docs, release 0.1.0.**
-Operator reference (full config schema incl. `resourceControl` and the `onError` table;
-fail-closed semantics; budget sizing guidance), plugin-author guide (contract from P4/P5
-package-info made prose, with a worked L1 and L2 example), javadoc audit of
-`manipulation-records` and the SPI modules against §3 principle 6 (client contract only;
-must-not-assume clauses where useful; no internal detail) — examples stay minimal and
-contract-relevant, not tutorials. Also here: make `AsyncTransformDriver` not assume
-`CompletionStage`s are `CompletableFuture`-backed (`marshal()` calls
+**P14 — Javadoc audit.** Audit `manipulation-records`, `manipulation-spi` and
+`manipulation-payload-spi` against §3 principle 6 (client contract only): every public
+type and member documented for its caller; must-not-assume clauses where useful (e.g.
+exception types and wrapping unspecified; buffer validity windows; the tree-retention
+rule; the drop rule); no internal detail; no plan references; examples stay minimal and
+contract-relevant, not tutorials. Fix violations in place; the three modules' javadoc is
+warning-clean. Other modules' javadoc is out of scope for the audit (written to the same
+standard; spot-fix only if a violation surfaces in passing).
+
+**P15 — AsyncTransformDriver: completion-stage independence.** `marshal()` calls
 `toCompletableFuture()`, which may throw `UnsupportedOperationException` per the JDK
-contract — adopt stages gracefully instead; never document the limitation as contract).
-SPI compatibility policy
-(semver; `japicmp` in CI; SPIs frozen at 0.1.0 except additive), dependency-upgrade
-playbook for `kroxylicious.version`, changelog, release checklist; optional JMH
-benchmarks module (`manipulation-benchmarks`) scoped to splice vs re-encode.
+contract (a `CompletionStage` need not be future-backed). Adopt foreign stages
+gracefully — probe `isDone()` without `toCompletableFuture()`; only the already-complete
+fast path may assume more — and never document the limitation as contract. *Tests*: a
+driver stage backed by a hand-rolled `CompletionStage` whose `toCompletableFuture()`
+throws `UOE` flows through the driver (completion observed, ordering preserved, no
+exception); existing async tests stay green.
+
+**P16 — Operator reference** (`docs/operator-reference.adoc`, asciidoc). Full config
+schema incl. `resourceControl` and the `onError` table; the direction × policy matrix;
+fail-closed semantics; budget sizing guidance (what to set, how to observe the budget
+metrics, when to raise or lower); linked from the README.
+
+**P17 — Plugin-author guide** (`docs/plugin-author-guide.adoc`, asciidoc). The P4/P5
+package-info contracts made prose: record-scope (L1) and payload-scope (L2) concepts,
+lifecycle, threading, error semantics and the zero-marshalling rule; a minimal worked L1
+example and a minimal worked L2 example; the normative contract stays the package-info
+javadoc — the guide points at it, it does not restate or fork it.
+
+**P18 — SPI compatibility policy + japicmp in CI** (`docs/spi-compatibility.adoc`,
+asciidoc). Semver policy for the three API modules (`manipulation-records`,
+`manipulation-spi`, `manipulation-payload-spi`): frozen at 0.1.0 except additive;
+`japicmp` gates in CI against the last released version; what counts as additive; how a
+release bumps the pin. CI wiring: a job resolves the last released version (git tag, or
+the published Maven metadata when no tag exists) and passes
+`-Dapi.compat.reference.version=…`; a no-op while no release exists; mandatory from
+0.1.0 onwards.
+
+**P19 — Dependency-upgrade playbook** (`docs/upgrading-kroxylicious.adoc`, asciidoc).
+How to bump `kroxylicious.version`: the single-property change; what drifts (the internal
+record model and generated message classes — where the binding lives, and why
+`manipulation-records` is the blast radius); testing-artifact alignment incl.
+`kafka-broker.version`; japicmp baseline expectations; the gate (full `mvn verify` incl.
+the ITs). The Kafka client version matrix for ITs (e.g. last two supported lines) is a
+decision to take at release time, not here — recorded as deferred.
+
+**Deferred — release of 0.1.0 (not planned).** Split out of the former P14 and dropped
+from the active plan (Tom, 2026-12-10); recorded so nothing is lost: changelog, release
+checklist, fresh-clone verification, mandatory japicmp-from-0.1.0 in CI, docs publication,
+optional JMH benchmarks module (`manipulation-benchmarks`, scoped to splice vs re-encode),
+the Kafka version matrix for ITs. None of this is prepared now; 0.1.0 is cut when
+explicitly wanted.
 
 ### Phase dependency graph
 
 ```
-P0 → P1 → P2 → P3 ─┬→ P4 ─→ P6 → P7 → P8 → P9 ─┬→ P13 → P14
-                   └→ P5 ─────────────┘        ├→ P10 ─┘
-                                               ├→ P11 ─┘
-                                               └→ P12
+P0 → P1 → P2 → P3 ─┬→ P4 ─→ P6 → P7 → P8 → P9 ─┬→ P13 → P14 ─┬→ P15
+                   └→ P5 ─────────────┘        ├→ P10 ─┘      ├→ P16 → P17
+                                               ├→ P11 ─┘      ├→ P18
+                                               └→ P12         └→ P19
 ```
 
 P1–P3 are the port (mechanical but review-heavy: byte-exactness). P6–P8 are where the
 design risk concentrates (fold semantics, KIP-467). P9 is self-contained. P10–P12 are
-small. P13 validates everything against reality.
+small. P13 validates everything against reality. P14–P19 are the documentation and
+hardening tail; P15 is the only code change in it. The release of 0.1.0 is deferred (see
+above).
 
 ## 6. Testing strategy (cross-cutting)
 
@@ -813,7 +854,7 @@ small. P13 validates everything against reality.
   compile+lint only; filter ≥ 85%; `manipulation-it` covers the main flows end-to-end,
   not permutations.
 - **ITs against real broker+proxy** from P13; the same scenarios double as the release
-  gate. Kafka version matrix (e.g. last two supported clients) is a P14 concern.
+  gate. The Kafka version matrix (e.g. last two supported clients) is a release-time concern (deferred with the 0.1.0 release; see P19).
 - **Golden files** for KIP-467 responses (produce v9 flexible encoding) to lock wire
   compatibility.
 
@@ -821,7 +862,7 @@ small. P13 validates everything against reality.
 
 - **Event-loop exposure**: synchronous CPU (JSON parse of a large value) runs on the
   filter-dispatch thread. Mitigations today: document non-blocking contract; bounded
-  worker pool offload for `ApplyTo` payloads is a **P14-evaluate** item (feasible:
+  worker pool offload for `ApplyTo` payloads is a deferred-evaluation item (not in the active phases) (feasible:
   payload work is pure), but do not add it until measured.
 - **SPI permanence**: once external plugins exist, both SPIs are public API forever.
   Mitigation: P4/P5 freeze + `japicmp` + additive-only evolution; `TransformException`
@@ -917,8 +958,10 @@ seam); `RecordValueTransform`/`RecordKeyTransform`/`*TimestampTransform` demo se
 
 ## 10. Definition of done
 
-0.1.0 is releasable when: all phases P0–P14 are merged; the four useful plugins
+0.1.0 is releasable when: all phases P0–P19 are merged; the four useful plugins
 (`OnError` from P8, `InjectHeader` from P10, `JsonRemoveProperties` from P11, and
 `JsonApplyPatch` from P12) pass ITs against a real cluster; the budget fault-injection
-test demonstrates throttling rather than failure; docs are published; `japicmp` gates
-the SPIs; and the release checklist runs clean from a fresh clone.
+test demonstrates throttling rather than failure; the documentation (P16–P19) is
+published; `japicmp` gates the SPIs from the first release onwards (P18); and a release
+of 0.1.0 is explicitly wanted — cutting it (changelog, fresh-clone verification, tag,
+publish) is deferred and deliberately not part of the active phases.
