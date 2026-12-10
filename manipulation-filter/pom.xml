@@ -36,6 +36,10 @@
             <artifactId>manipulation-payload-spi</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.tombentley.kroxylicious.manipulation</groupId>
+            <artifactId>manipulation-budget</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.kroxylicious</groupId>
             <artifactId>kroxylicious-api</artifactId>
         </dependency>

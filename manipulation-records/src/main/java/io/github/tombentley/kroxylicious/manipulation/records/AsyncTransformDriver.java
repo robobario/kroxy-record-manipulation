@@ -61,6 +61,7 @@ final class AsyncTransformDriver {
     private final ByteBufferOutputStream out;
     private final int window;
     private final Executor executor;
+    private final DecodeLimits decodeLimits;
     private final CompletableFuture<MemoryRecords> result = new CompletableFuture<>();
 
     /** Batch slots in batch order; emission is strictly from the head. */
@@ -91,6 +92,7 @@ final class AsyncTransformDriver {
         this.out = Objects.requireNonNull(out);
         this.window = options.windowSize();
         this.executor = options.executor();
+        this.decodeLimits = new DecodeLimits(options.maxDecompressedBatchBytes(), options.maxRecordsPerBatch());
     }
 
     CompletionStage<MemoryRecords> run() {
@@ -178,7 +180,7 @@ final class AsyncTransformDriver {
             queue.addLast(Slot.control(batch));
             return null;
         }
-        BatchViewImpl batchView = new BatchViewImpl(batch, dataOrdinal++);
+        BatchViewImpl batchView = new BatchViewImpl(batch, dataOrdinal++, decodeLimits);
         BatchEdit batchEdit = batchTransform.transform(batchView);
         List<RecordView> views = new ArrayList<>();
         for (RecordView view : batchView.records()) {

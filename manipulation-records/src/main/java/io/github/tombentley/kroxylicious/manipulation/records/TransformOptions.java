@@ -27,6 +27,15 @@ import edu.umd.cs.findbugs.annotations.Nullable;
  * than the whole stream being read into memory behind it. In the {@code linger.ms=0} case (single-record batches) the
  * bound is exactly {@code W}.</p>
  *
+ * <h2>Decode-time caps</h2>
+ * <p>The window bounds in-flight transforms, but it does not bound how large a single batch may be when it is
+ * decoded. {@link #maxDecompressedBatchBytes()} caps the decompressed bytes of the records materialized from one
+ * batch, and {@link #maxRecordsPerBatch()} caps how many records a batch may declare or contain. A batch under
+ * either limit decodes normally; a batch over a limit fails the transform with
+ * {@link DecompressionLimitException} before the offending bytes are materialized beyond the limit — a
+ * fail-closed condition, never a silent truncation. Both have defaults when the builder is not configured
+ * otherwise.</p>
+ *
  * <p>The {@code executor} is the single thread that owns the output assembly. All completions are marshalled
  * onto it, and the async terminals must be invoked on it. In the proxy this is the connection's
  * {@code FilterDispatchExecutor} (the Netty event loop); in tests it is typically a same-thread executor.</p>
@@ -35,10 +44,14 @@ public final class TransformOptions {
 
     private final int windowSize;
     private final Executor executor;
+    private final long maxDecompressedBatchBytes;
+    private final int maxRecordsPerBatch;
 
-    private TransformOptions(int windowSize, Executor executor) {
+    private TransformOptions(int windowSize, Executor executor, long maxDecompressedBatchBytes, int maxRecordsPerBatch) {
         this.windowSize = windowSize;
         this.executor = executor;
+        this.maxDecompressedBatchBytes = maxDecompressedBatchBytes;
+        this.maxRecordsPerBatch = maxRecordsPerBatch;
     }
 
     /**
@@ -64,12 +77,28 @@ public final class TransformOptions {
     }
 
     /**
+     * {@return the cap on the decompressed bytes of the records materialized from one batch}
+     */
+    public long maxDecompressedBatchBytes() {
+        return maxDecompressedBatchBytes;
+    }
+
+    /**
+     * {@return the cap on how many records a batch may declare or contain}
+     */
+    public int maxRecordsPerBatch() {
+        return maxRecordsPerBatch;
+    }
+
+    /**
      * A builder for {@link TransformOptions}.
      */
     public static final class Builder {
 
         private int windowSize = 1;
         private @Nullable Executor executor;
+        private long maxDecompressedBatchBytes = DecodeLimits.DEFAULT_MAX_DECOMPRESSED_BYTES;
+        private int maxRecordsPerBatch = DecodeLimits.DEFAULT_MAX_RECORDS;
 
         private Builder() {
         }
@@ -96,6 +125,38 @@ public final class TransformOptions {
         }
 
         /**
+         * Sets the cap on the decompressed bytes of the records materialized from one batch. A batch whose records
+         * exceed the cap while decoding fails the transform with a {@link DecompressionLimitException}. Defaults to
+         * 64 MiB.
+         * @param maxDecompressedBatchBytes the cap, in bytes; must be at least 1
+         * @return this builder
+         * @throws IllegalArgumentException if {@code maxDecompressedBatchBytes} is less than 1
+         */
+        public Builder maxDecompressedBatchBytes(long maxDecompressedBatchBytes) {
+            if (maxDecompressedBatchBytes < 1) {
+                throw new IllegalArgumentException("maxDecompressedBatchBytes must be at least 1, was " + maxDecompressedBatchBytes);
+            }
+            this.maxDecompressedBatchBytes = maxDecompressedBatchBytes;
+            return this;
+        }
+
+        /**
+         * Sets the cap on how many records a batch may declare or contain. A batch declaring more records than the
+         * cap — or decoding more records than the cap — fails the transform with a
+         * {@link DecompressionLimitException}. Defaults to 10,000.
+         * @param maxRecordsPerBatch the cap; must be at least 1
+         * @return this builder
+         * @throws IllegalArgumentException if {@code maxRecordsPerBatch} is less than 1
+         */
+        public Builder maxRecordsPerBatch(int maxRecordsPerBatch) {
+            if (maxRecordsPerBatch < 1) {
+                throw new IllegalArgumentException("maxRecordsPerBatch must be at least 1, was " + maxRecordsPerBatch);
+            }
+            this.maxRecordsPerBatch = maxRecordsPerBatch;
+            return this;
+        }
+
+        /**
          * Builds the options.
          * @return the composed {@link TransformOptions}
          * @throws IllegalArgumentException if the window size is less than 1
@@ -106,7 +167,7 @@ public final class TransformOptions {
                 throw new IllegalArgumentException("windowSize must be at least 1, was " + windowSize);
             }
             Objects.requireNonNull(executor, "executor must be set");
-            return new TransformOptions(windowSize, executor);
+            return new TransformOptions(windowSize, executor, maxDecompressedBatchBytes, maxRecordsPerBatch);
         }
     }
 }

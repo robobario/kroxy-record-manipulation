@@ -15,6 +15,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -41,6 +42,7 @@ import io.kroxylicious.proxy.filter.ResponseFilterResult;
 import io.kroxylicious.proxy.filter.ShareFetchResponseFilter;
 import io.kroxylicious.proxy.filter.metadata.TopicNameMapping;
 
+import io.github.tombentley.kroxylicious.manipulation.budget.InflightBudget;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
 import io.github.tombentley.kroxylicious.manipulation.records.BatchEdit;
@@ -58,6 +60,15 @@ import static org.slf4j.LoggerFactory.getLogger;
 /**
  * A filter that selects records ({@code when}) and rewrites them ({@code then}). Matching partitions are
  * transformed per partition by the records transform engine; unmatched records are forwarded verbatim.
+ *
+ * <p>Resource control: a message that matches a manipulation is processed only after reserving an estimated
+ * number of bytes from a process-wide inflight budget (compressed batches reserved at
+ * {@code compressed × decompressionMultiplier}, plus headroom for the encoded output); the reservation is released
+ * when the whole operation — transformation and forwarding alike — completes. When the budget is exhausted the
+ * returned future does not complete yet, so the proxy pauses reading from the client (or the broker) until
+ * capacity is released — over-subscription throttles, it never fails a record and never grows memory without
+ * bound. Messages that match no manipulation are never charged. Separately, each batch decodes under a hard cap
+ * on decompressed record bytes and on records per batch; a batch over a cap fails the transform, fail-closed.</p>
  *
  * <p>Robustness rules carried into every message path (produce request, fetch response, share-fetch response):</p>
  * <ul>
@@ -104,6 +115,8 @@ public final class RecordManipulationFilter implements
 
     private final TransformOptions options;
 
+    private final InflightBudget budget;
+
     /**
      * Creates the filter; called by {@code RecordManipulation#createFilter} once per connection.
      * @param init the compiled manipulations and services from initialization (never null)
@@ -112,10 +125,15 @@ public final class RecordManipulationFilter implements
      */
     public RecordManipulationFilter(Init init, Executor executor) {
         this.init = Objects.requireNonNull(init, "init must not be null");
+        Objects.requireNonNull(executor, "executor must not be null");
+        var resourceControl = init.resourceControl();
         this.options = TransformOptions.builder()
-                .executor(Objects.requireNonNull(executor, "executor must not be null"))
+                .executor(executor)
                 .windowSize(init.windowSize())
+                .maxDecompressedBatchBytes(resourceControl.decompressedBatchLimitBytes())
+                .maxRecordsPerBatch(resourceControl.maxRecordsPerBatch())
                 .build();
+        this.budget = init.budget();
     }
 
     @Override
@@ -167,7 +185,7 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("workItems", workItems.size())
                     .log("ProduceRequest may require manipulation");
             ErrorPolicy defaultPolicy = init.defaultErrorPolicy();
-            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.INTO_CLUSTER)
+            return withBudget(workItems, () -> transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.INTO_CLUSTER)
                     .thenCompose(outcomes -> {
                         List<PartitionOutcome> failures = failuresOf(outcomes);
                         if (failures.isEmpty()) {
@@ -183,7 +201,7 @@ public final class RecordManipulationFilter implements
                                 .shortCircuitResponse(ProduceShortCircuit.build(request, failures,
                                         topic -> mappedName(topic.name(), topic.topicId(), topicNameMapping)))
                                 .completed();
-                    });
+                    }));
         });
     }
 
@@ -236,8 +254,8 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("topics", () -> topicNames(response, topicNameMapping))
                     .addKeyValue("workItems", workItems.size())
                     .log("FetchResponse may require manipulation");
-            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
-                    .thenCompose(outcomes -> finishFetchResponse(outcomes, context, header, response));
+            return withBudget(workItems, () -> transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
+                    .thenCompose(outcomes -> finishFetchResponse(outcomes, context, header, response)));
         });
     }
 
@@ -290,8 +308,8 @@ public final class RecordManipulationFilter implements
                     .addKeyValue("topics", () -> topicNames(response, topicNameMapping))
                     .addKeyValue("workItems", workItems.size())
                     .log("ShareFetchResponse may require manipulation");
-            return transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
-                    .thenCompose(outcomes -> finishShareFetchResponse(outcomes, context, header, response));
+            return withBudget(workItems, () -> transformPartitions(workItems, context::createByteBufferOutputStream, clusterName, Direction.OUT_OF_CLUSTER)
+                    .thenCompose(outcomes -> finishShareFetchResponse(outcomes, context, header, response)));
         });
     }
 
@@ -338,6 +356,20 @@ public final class RecordManipulationFilter implements
         }
         writeBackAll(outcomes);
         return forward.get();
+    }
+
+    /**
+     * Acquires budget for the message, runs the message handling, and releases the budget when it completes — on
+     * success and on every failure path alike. Grants are marshalled onto the assembly executor, so the body
+     * always runs there; the release happens after the whole operation (including forwarding) completes.
+     */
+    private <T> CompletionStage<T> withBudget(List<PartitionWorkItem> workItems, Supplier<CompletionStage<T>> body) {
+        var resourceControl = init.resourceControl();
+        long charge = MessageCharge.of(workItems, resourceControl.decompressionMultiplier(),
+                resourceControl.expansionMultiplier());
+        return budget.acquire(charge)
+                .thenComposeAsync(permit -> body.get()
+                        .whenComplete((result, error) -> permit.close()), options.executor());
     }
 
     /**

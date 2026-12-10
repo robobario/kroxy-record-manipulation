@@ -469,3 +469,78 @@ Dated 2026-12-10. The terminal error policy is now applied everywhere, produce a
   KIP-467 response sets no `throttleTimeMs` and leaves `currentLeader` at defaults — mirroring
   record-validation's short-circuit shape. Adsorption bookkeeping (first absorber wins, downstream sees the
   substitute) is covered by fold tests and filter-harness tests.
+
+## 7. P9 — the memory budget (2026-12-10)
+
+Dated 2026-12-10. The inflight byte budget is in: `manipulation-budget` (the pool), Layer A in the filter
+(acquire around the whole operation, release in `whenComplete`), Layer B in the engine (decode-time caps).
+
+- **`InflightBudget` design.** CAS fast path, but quieter than sketched: `tryReserve` (CAS with a validated
+  precondition) serves acquires only while no waiter is queued — a newcomer must never leapfrog the FIFO. The
+  check and the reservation are not atomic, so the fast path double-checks `waiters` after reserving and hands
+  the reservation back (`unreserve`) if anyone queued concurrently; an enqueued waiter then triggers `drain()`,
+  which also closes the lost-wakeup window between a failed reservation and the enqueue. Waiters are granted
+  strictly FIFO from the releasing thread (never under the queue lock — callbacks run after the lock is
+  released), only when the full request fits; an oversized request (> capacity) is admitted only when the pool
+  is genuinely idle (`available == capacity`) and drives the balance negative until released, otherwise it queues
+  FIFO like everything else. Permits are idempotently released (`AtomicBoolean`), ever only by their holder.
+  Metrics: `manipulation.budget.permits_held` (gauge; negative while an oversized reservation is outstanding),
+  `manipulation.budget.waiters` (gauge), `manipulation.budget.acquire_wait` (timer, waiters only),
+  `manipulation.budget.releases` (counter). Untagged, process-wide; micrometer via the global registry,
+  `provided` scope.
+- **Layer A wiring.** Acquisition happens after the manipulation match (unmatched messages are never charged —
+  they do no record work) and wraps *everything*, including `forwardRequest`/`forwardResponse`/the
+  short-circuit, by attaching `whenComplete(permit::close)` to the whole body — the gotcha the allocation sketch
+  warned about. After acquisition the continuation hops onto the assembly executor (`thenComposeAsync`), so
+  record work never runs on a releasing waiter's thread. Charge per message: `Σ over batches
+  saturating(size × (compressed ? decompressionMultiplier : 1)) × expansionMultiplier` — uncompressed batches
+  reserve their exact size. Estimate saturates at `Long.MAX_VALUE` rather than overflowing. One deviation from
+  the sketch: the per-batch compressed-vs-uncompressed refinement (the sketch multiplies everything by the
+  decompression multiplier), so big uncompressed messages aren't over-throttled 4×.
+- **Layer B — decode-time caps, implemented without `recordInputStream`.** The allocation sketch wrapped
+  `recordInputStream` in a counting stream. That doesn't work here: upstream `DefaultRecordBatch.iterator()`
+  (which `BatchViewImpl` used to call) materializes the *entire* decompressed record list inside `iterator()` —
+  counting during/after that call is too late, and counting by wrapping would double-decompress. Instead, record
+  views are now decoded through a **streaming** iterator with per-record counters: record count is capped by
+  `maxRecordsPerBatch` (both a fast pre-check at view construction on the declared v2 count — legacy batches have
+  no declared count — and a running counter in the loop, which also bounds legacy deep iterators), and record
+  bytes by `maxDecompressedBatchBytes` (summed `sizeInBytes()` of decoded records; a compressed batch trips the
+  cap *during* decode, before the bomb materializes). Exceeding either fails the transform with
+  `DecompressionLimitException` — unattributable to any step, hence `ErrorPolicy.fail()` semantics: connection
+  closed, even under `onError: passthrough`. The encoder's `decompressedBlock` re-decompression is deliberately
+  left unchanged per the plan (accounted for by the decode-time cap).
+- **Config — `resourceControl:` block** (`RecordManipulationConfig.resourceControl`):
+  `inflightBudgetBytes` (default 128Mi), `decompressedBatchLimitBytes` (64Mi), `maxRecordsPerBatch` (10000),
+  `decompressionMultiplier` (4.0), `expansionMultiplier` (2.0). Sizes are **compact binary sizes** (`512Ki`,
+  `128Mi`, `1Gi`, `1Ti`, `512B`; whole numbers only; raw byte counts, fractional sizes, SI units, lowercase
+  units and overflowing amounts all rejected at binding with guidance) — the proxy has no byte-size type, only
+  its compact duration spelling, so this parser (`ByteSizes`) is deliberately single-spelled. Multipliers must
+  be finite and ≥ 1 (NaN rejected via the negated comparison). `perConnectionBudgetBytes` is **not** in this
+  release (unknown keys are rejected at binding): global FIFO only; per-connection fairness is deferred — the
+  nested-acquisition arrangement from the allocation sketch, to be picked up if one hot client ever monopolises
+  the budget. The one process-wide instance is created in `initialize` and shared by every connection this
+  virtual cluster's filter is bound to (a well-known shared-service lookup stays a possible future, noted in
+  the plan's risk section).
+- **Layer C deferred.** Engine-level acquisition in `openNext` (`TransformOptions.budget`) was marked
+  stretch/optional in the plan and is not implemented; the issue-gate fix it depends on landed in P2. Layer A
+  is the enforcement point.
+- **Metrics emission caveat.** The budget meters are untagged, so they are singletons per registry; tests that
+  assert them scrub same-name meters first (order-independent), and the convenience `Init` constructors used
+  across the suite share one static default budget to keep duplicate registrations to a minimum.
+- **Allocation smoke — measured.** 100 sequential manipulations through a matched manipulation (plus 20 warm-up),
+  INLINE executor: heap used *decreased* by ~48 KB (7,782,424 → 7,734,640 bytes) across the batch, and
+  `budget.available() == capacity` with `waiterCount() == 0` after every iteration. The committed test asserts
+  the budget invariants only (no environment-dependent heap assertions).
+- **Fault injection.** A one-message budget plus the latency plugin shows: the second message's returned future
+  stays incomplete while the first completes (the property `handleDeferredStage` hooks to set
+  `autoRead(false)` — the client throttle), release serializes the two messages in FIFO order, nothing is
+  dropped (both messages forward normally), the budget is fully released on the failure path, and an unmatched
+  message is never charged. The proxy's actual 20s defer-timeout expiry is kroxylicious runtime behaviour —
+  not unit-testable here; it is exercised by the P13 `BudgetThrottleIT`, not claimed as unit-tested.
+- **Decode-bomb test.** Hand-built snappy/zstd/gzip/lz4/uncompressed payloads with highly compressible
+  one-mebibyte values: over the cap → `DecompressionLimitException` naming the limit and the batch ordinal;
+  just under → decodes normally. Also: declared-count fast check, control-batch exemption (never decoded),
+  builder validation, defaults.
+- **Points of contact with P8/P10.** The failure from Layer B is unattributable (engine, not step) →
+  `ErrorPolicy.fail()` regardless of configured policy — deliberate and consistent with P8's
+  unattributable-failure rule. `TransformOptions` gained the two caps (additive, japicmp-safe).

@@ -26,11 +26,13 @@ import io.kroxylicious.proxy.filter.FilterFactoryContext;
 import io.kroxylicious.proxy.plugin.Plugin;
 import io.kroxylicious.proxy.plugin.PluginConfigurationException;
 
+import io.github.tombentley.kroxylicious.manipulation.budget.InflightBudget;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Direction;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.ErrorPolicy;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.NamedService;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.PrincipalMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.RecordManipulationConfig;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.ResourceControl;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.SubjectMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Then;
@@ -52,6 +54,11 @@ import static org.slf4j.LoggerFactory.getLogger;
  * matchers (topic matcher, client subject guard) and its {@code then} clause. A manipulation with no batch
  * edit and no steps compiles to an all-keep manipulation: its matched records pass through unchanged,
  * byte-for-byte.</p>
+ *
+ * <p>Resource control — the process-wide inflight budget and the decode-time caps — is compiled from the
+ * {@code resourceControl} configuration (the documented defaults apply when absent); the budget is created once at
+ * startup and shared by every connection this filter is bound to, so over-subscription pauses socket reads instead
+ * of failing or growing memory without bound.</p>
  *
  * <p>Fail-fast rules enforced here, at startup:</p>
  * <ul>
@@ -101,7 +108,15 @@ public class RecordManipulation implements FilterFactory<RecordManipulationConfi
                         errorPolicy,
                         steps));
             }
-            return new Init(compiledManipulations, services, config.windowSize(), stepClosers, config.onError());
+            ResourceControl resourceControl = config.resourceControl();
+            InflightBudget budget = new InflightBudget(resourceControl.inflightBudgetBytes());
+            LOGGER.atInfo()
+                    .addKeyValue("inflightBudgetBytes", resourceControl.inflightBudgetBytes())
+                    .addKeyValue("decompressedBatchLimitBytes", resourceControl.decompressedBatchLimitBytes())
+                    .addKeyValue("maxRecordsPerBatch", resourceControl.maxRecordsPerBatch())
+                    .log("Record manipulation filter inflight budget configured");
+            return new Init(compiledManipulations, services, config.windowSize(), stepClosers, config.onError(),
+                    resourceControl, budget);
         }
         catch (RuntimeException e) {
             closeQuietly(stepClosers, "step");

@@ -401,4 +401,126 @@ class RecordManipulationConfigBindingTest {
                 """);
         assertThat(config.services()).hasSize(2);
     }
+
+    // --- resourceControl ---------------------------------------------------------------------
+
+    @Test
+    void resourceControlDefaultsWhenAbsent() throws IOException {
+        var config = bind("""
+                manipulations:
+                  - when: { direction: OUT_OF_CLUSTER }
+                    then: {}
+                """);
+
+        assertThat(config.resourceControl().inflightBudgetBytes()).isEqualTo(ResourceControl.DEFAULT_INFLIGHT_BUDGET_BYTES);
+        assertThat(config.resourceControl().decompressedBatchLimitBytes()).isEqualTo(ResourceControl.DEFAULT_DECOMPRESSED_BATCH_LIMIT_BYTES);
+        assertThat(config.resourceControl().maxRecordsPerBatch()).isEqualTo(ResourceControl.DEFAULT_MAX_RECORDS_PER_BATCH);
+        assertThat(config.resourceControl().decompressionMultiplier()).isEqualTo(ResourceControl.DEFAULT_DECOMPRESSION_MULTIPLIER);
+        assertThat(config.resourceControl().expansionMultiplier()).isEqualTo(ResourceControl.DEFAULT_EXPANSION_MULTIPLIER);
+    }
+
+    @Test
+    void resourceControlBindsCompactBinarySizes() throws IOException {
+        var config = bind("""
+                resourceControl:
+                  inflightBudgetBytes: 256Mi
+                  decompressedBatchLimitBytes: 32Mi
+                  maxRecordsPerBatch: 500
+                  decompressionMultiplier: 6.5
+                  expansionMultiplier: 1.5
+                manipulations: []
+                """);
+
+        assertThat(config.resourceControl().inflightBudgetBytes()).isEqualTo(256L * 1024 * 1024);
+        assertThat(config.resourceControl().decompressedBatchLimitBytes()).isEqualTo(32L * 1024 * 1024);
+        assertThat(config.resourceControl().maxRecordsPerBatch()).isEqualTo(500);
+        assertThat(config.resourceControl().decompressionMultiplier()).isEqualTo(6.5);
+        assertThat(config.resourceControl().expansionMultiplier()).isEqualTo(1.5);
+    }
+
+    @Test
+    void resourceControlAcceptsAllBinaryUnits() throws IOException {
+        var config = bind("""
+                resourceControl:
+                  inflightBudgetBytes: 1Ti
+                  decompressedBatchLimitBytes: 512B
+                manipulations: []
+                """);
+
+        assertThat(config.resourceControl().inflightBudgetBytes()).isEqualTo(1L << 40);
+        assertThat(config.resourceControl().decompressedBatchLimitBytes()).isEqualTo(512);
+    }
+
+    @Test
+    void resourceControlRejectsRawByteCounts() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 134217728 }
+                manipulations: []
+                """, "binary byte size");
+    }
+
+    @Test
+    void resourceControlRejectsSiUnits() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 128MB }
+                manipulations: []
+                """, "binary byte size");
+    }
+
+    @Test
+    void resourceControlRejectsLowercaseUnits() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 128mi }
+                manipulations: []
+                """, "binary byte size");
+    }
+
+    @Test
+    void resourceControlRejectsFractionalSizes() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 1.5Mi }
+                manipulations: []
+                """, "binary byte size");
+    }
+
+    @Test
+    void resourceControlRejectsOverflowingSize() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 9223372036854775807Ti }
+                manipulations: []
+                """, "too large");
+    }
+
+    @Test
+    void resourceControlRejectsZeroBudget() {
+        assertBindingFails("""
+                resourceControl: { inflightBudgetBytes: 0B }
+                manipulations: []
+                """, "inflightBudgetBytes");
+    }
+
+    @Test
+    void resourceControlRejectsMultiplierBelowOne() {
+        assertBindingFails("""
+                resourceControl: { decompressionMultiplier: 0.5 }
+                manipulations: []
+                """, "decompressionMultiplier");
+    }
+
+    @Test
+    void resourceControlRejectsNaNMultiplier() {
+        assertBindingFails("""
+                resourceControl: { expansionMultiplier: .NaN }
+                manipulations: []
+                """, "expansionMultiplier");
+    }
+
+    @Test
+    void resourceControlRejectsUnknownKey() {
+        // perConnectionBudgetBytes is deliberately not part of 0.1.0; absent means the process-wide budget only
+        assertBindingFails("""
+                resourceControl: { perConnectionBudgetBytes: 8Mi }
+                manipulations: []
+                """, "perConnectionBudgetBytes");
+    }
 }

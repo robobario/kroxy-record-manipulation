@@ -24,6 +24,7 @@ import io.github.tombentley.kroxylicious.manipulation.filter.config.Manipulation
 import io.github.tombentley.kroxylicious.manipulation.filter.config.NamedService;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.PrincipalMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.RecordManipulationConfig;
+import io.github.tombentley.kroxylicious.manipulation.filter.config.ResourceControl;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.StepConfig;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.SubjectMatch;
 import io.github.tombentley.kroxylicious.manipulation.filter.config.Then;
@@ -80,6 +81,27 @@ class RecordManipulationTest {
         var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
 
         assertThat(init.windowSize()).isEqualTo(7);
+    }
+
+    @Test
+    void resourceControlComesFromConfigAndCreatesABudgetOfTheConfiguredSize() {
+        var resourceControl = new ResourceControl(64L * 1024 * 1024, 16L * 1024 * 1024, 1234, 3.0, 1.5);
+        var config = new RecordManipulationConfig(null, null, null, List.of(), resourceControl);
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.resourceControl()).isEqualTo(resourceControl);
+        assertThat(init.budget().capacity()).isEqualTo(resourceControl.inflightBudgetBytes());
+    }
+
+    @Test
+    void resourceControlDefaultsTo128MiWhenAbsent() {
+        var config = new RecordManipulationConfig(null, null, null, List.of());
+
+        var init = new RecordManipulation().initialize(new FakeFactoryContext(), config);
+
+        assertThat(init.resourceControl().inflightBudgetBytes()).isEqualTo(ResourceControl.DEFAULT_INFLIGHT_BUDGET_BYTES);
+        assertThat(init.budget().capacity()).isEqualTo(ResourceControl.DEFAULT_INFLIGHT_BUDGET_BYTES);
     }
 
     @Test
