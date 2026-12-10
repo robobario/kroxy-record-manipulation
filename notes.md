@@ -199,3 +199,51 @@ record of intent, this deviation is worth reconciling there.
   - `mvn -pl manipulation-spi javadoc:javadoc` is clean (0 warnings/errors). The records-module's "no warnings"
     held only after `mvn -N install` — javadoc falls back to a parse path with spurious `no comment` warnings
     when the records dependency's parent pom is absent from the local repo.
+
+## 8. L2 SPI status (context for P6+)
+
+- P5 (L2 SPI module) landed: see git log for `feat(payload-spi): P5`.
+  - Module stays self-contained as the module map demands: no kroxylicious coupling, no
+    `manipulation-records`, no `manipulation-spi`. `PayloadInitializationContext` is our own
+    interface (per Tom: same shape as the record-scope one, distinct name — same-named classes
+    in different packages were ruled out). The bridge (P7) will adapt the record-scope context
+    to it in a few lines.
+  - `Payload` is a sum type over `private sealed Backing` (`BytesBacking` = read-only slice view
+    of the source, `TreeBacking` = (tree, tag snapshot, writer codec, memoized encode)). No
+    nullable-field invariants. `ofBytes` wraps `slice().asReadOnlyBuffer()` — zero copies,
+    content shared; `bytes()` returns a fresh `duplicate()` per call (position 0, limit size).
+    Wire-derived buffers share the record block: documented as valid only until the record's
+    processing completes; never retained.
+  - Zero-marshalling rule lives in `Payload.as()` (single place); `PayloadContext.read` is the
+    instrumented seam for the framework and delegates to the same logic. Reuse iff tag
+    codecId equal AND schemaKey equal (`Objects.equals`) AND `treeType().isInstance(tree)`;
+    otherwise one honest re-encode (memoized) + one parse. `write` never encodes eagerly; the
+    encode happens at most once, in `bytes()`, and is memoized.
+  - `PayloadCodec.treeType()` is **abstract**, not `default` as the sketch had it: a default
+    cannot know the tree type, and every fallback is only ever correct via re-encode anyway.
+    Costs implementers one honest line (`JsonNode.class`).
+  - `PayloadContext.simple()` is a public, stateless, no-instrumentation context (read == as(),
+    write == tree factory) — the sanctioned way for plugin tests and embeddings to work with
+    the seam; the managed pipeline hands out its own observing implementation (P7).
+    `Payload.tree(...)` stays package-private; `SimplePayloadContext` is a package-private
+    top-level class (an interface-nested class would be implicitly public).
+  - Conformance kit `PayloadCodecConformanceTest` ships in the module's test-jar, restricted to
+    exactly that class via `maven-jar-plugin` includes (test-jar gotcha: by default it carries
+    *every* test class). Golden cases: tag stability, read/write round trip, golden wire bytes
+    (assumption-gated), tree-carry identity, wire round trip through Payload, invalid input
+    (assumption-gated), memoized encode. Self-verified by `ReverseStringCodecConformanceTest`
+    (toy codec); `manipulation-format-json` consumes it in P11 via
+    `<type>test-jar</type> <scope>test</scope>`.
+  - Cross-format is deliberately not a special error path: a codec's own parse exception
+    propagates (legible messages are a codec's job, e.g. "payload is not JSON"); translation
+    belongs in a mapping plugin. `CodecTag("json", null)` for Jackson 2 (P11).
+  - `Payload` has no content equality; only `==` is meaningful (the "no change" signal for the
+    bridge's keep() short-circuit, P7).
+  - SpotBugs: `bytes()` carries `@SuppressFBWarnings("RCN_REDUNDANT_NULLCHECK_OF_NONNULL_VALUE")`
+    because the null check on a plugin-returned buffer is there on purpose (plugin bug → legible
+    IllegalStateException, not an NPE deep inside); the `EI_EXPOSE_REP` exposure the javadoc
+    warns about is intentional and needed no suppression once `bytes()` returned fresh
+    duplicates.
+  - `mvn -pl manipulation-payload-spi verify` and `mvn clean verify` (whole reactor) pass; the
+    module participates in the api-compat (`japicmp`) check like the other API modules
+    (`api.compat.skip=false`).

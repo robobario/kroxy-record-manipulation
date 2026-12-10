@@ -505,7 +505,7 @@ of an SPI major version; the `api-compat` japicmp profile is wired (activates on
 last released version from 0.1.0 onwards (P14). *Tests*: compile-level API tests (service loader wiring), javadoc lint;
 `japicmp` baseline established from day one so accidental API breaks fail the build.
 
-**P5 — L2 SPI module** (`manipulation-payload-spi`).
+**P5 — L2 SPI module** (`manipulation-payload-spi`). *Landed* — commit `b74d72d`.
 `Payload` (bytes + optional tree, memoized `bytes()`, `as(codec)`), `PayloadCodec` +
 `CodecTag`, `PayloadContext` (lazy write), `PayloadTransform(Service)`, package-info
 with the zero-marshalling rule, the never-retain/never-share-trees rule, and the
@@ -514,7 +514,11 @@ client contract only (§3 principle 6) and carry a minimal worked example. *Test
 compile tests; a `PayloadCodec`
 conformance-test kit in the module's test-jar (golden cases every format plugin must
 pass: tag comparison, read/write round trip, tree-carry identity) — consumed by
-`manipulation-format-json` and future format modules.
+`manipulation-format-json` and future format modules. Deviations from the sketch, both
+deliberate: the payload-scope context is its own type, `PayloadInitializationContext`
+(the module must stay self-contained — no dependency on `manipulation-spi`); and
+`PayloadCodec.treeType()` is abstract rather than `default` (a default cannot know the
+tree type, and the zero-marshalling rule needs one).
 
 **P6 — Filter skeleton, selection and passthrough** (`manipulation-filter`).
 Config records (`RecordManipulationConfig` with `onError` default + `manipulations` +
