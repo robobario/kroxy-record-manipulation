@@ -773,3 +773,39 @@ structurally by hand (balanced `|===`/`----` blocks, anchors resolve). Facts wor
   no layer shorthand. Contract javadoc remains the normative text; the page defers to it, per P14/P17.
 - README's Documentation section now lists three pages (operator reference, plugin-author guide, SPI
   compatibility policy).
+
+## 15. Dependency-upgrade playbook (P19, 2026-12-10)
+
+Wrote `docs/upgrading-kroxylicious.adoc`. As with P16–P18: no asciidoc toolchain — the page is
+validated structurally by hand (all anchors resolve, `|===`/`----` blocks balanced, blank line
+after the closing `////` per the license-check rule), no plan references, terminology consistent
+with the other pages. Full `mvn verify` green incl. the ITs. Facts worth recording:
+
+- **Everything checkable was checked from the local artifacts, not from memory.** `kroxylicious-api`
+  0.25.1 contains ~740 classes under `io/kroxylicious/kafka/common` — the vendored fork (Apache Kafka
+  tag 4.3.0 sources, per §1); `kroxylicious-bom` manages every Kroxylicious artifact this project
+  consumes (`kroxylicious-api`, `kroxylicious-runtime`, `kroxylicious-identity-api`,
+  `kroxylicious-filter-test-support`, `kroxylicious-integration-test-support`) except
+  `io.kroxylicious.testing:testing-junit5-extension`, which lives on the `testing-parent` release
+  train (pinned separately by `kroxylicious.testing.version`, 0.16.0). `testing-parent` 0.16.0 builds
+  against `kafka.version` 4.3.1 with awaitility 4.3.0 and log4j 2.26.1 — matching the parent pom's
+  comments, so the alignments were documented as already correct, not re-pinned.
+- **The honest coupling to state was the API-surface one.** `manipulation-records` exposes
+  Kroxylicious types in public signatures (`BatchView.compression()` → internal `CompressionType`,
+  `RecordView.headers()`/`ResolvedRecord` → `Header`, `RecordFrames.of(BaseRecords)`,
+  `applyAsync(...)` → `CompletionStage<MemoryRecords>`, `configure` → `PluginConfigurationException`
+  in manipulation-spi). Therefore the ordering of signals on an upstream bump is: compile failure in
+  manipulation-records/spi first; the japicmp gate only if the repair reaches a covered signature
+  (and then the breaking-on-purpose path in the SPI compatibility policy applies — never
+  `-Djapicmp.skip`). The pin never moves the japicmp baseline; that gate compares our jars against
+  our own last release.
+- The page deliberately scopes the drift checklist by what's verified at 0.25.1 (identity bridge —
+  `Identity`/`Principal` deprecated for removal, `@SuppressWarnings("removal")` in manipulation-filter;
+  message-class wire semantics pinned by unit + ITs, not by compilers; legacy record classes carried
+  wholesale by the vendoring, fail-closed per P2).
+- The upgrade procedure is one commit (pin + micrometer/jackson/slf4j if moved + testing-rail
+  alignment), ITs from the reactor only, and docs that quote the pin by hand — README's "currently
+  0.25.1" line and the operator-reference installing section were both given the link.
+- Kafka client version matrix for the ITs (e.g. last two supported lines) was recorded as deferred to
+  release time, per the phase definition — not decided here.
+- README's Documentation section now lists four pages.

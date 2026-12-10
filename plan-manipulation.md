@@ -897,13 +897,41 @@ Decisions made landing the phase:
   by hand (balanced blocks, anchors resolve) as in P16/P17. No plan references; terminology
   consistent with the other pages.
 
-**P19 — Dependency-upgrade playbook** (`docs/upgrading-kroxylicious.adoc`, asciidoc).
+**P19 — Dependency-upgrade playbook** (`docs/upgrading-kroxylicious.adoc`, asciidoc). *Landed* — commit `075bf61`.
 How to bump `kroxylicious.version`: the single-property change; what drifts (the internal
 record model and generated message classes — where the binding lives, and why
 `manipulation-records` is the blast radius); testing-artifact alignment incl.
 `kafka-broker.version`; japicmp baseline expectations; the gate (full `mvn verify` incl.
 the ITs). The Kafka client version matrix for ITs (e.g. last two supported lines) is a
 decision to take at release time, not here — recorded as deferred.
+
+Decisions made landing the phase:
+- Every factual claim in the page was verified against the local `~/.m2` artifacts and the
+  build files, not written from memory: `kroxylicious-api` 0.25.1 carries ~740 classes under
+  `io/kroxylicious/kafka/common` (the vendored fork, built from Apache Kafka tag 4.3.0);
+  `kroxylicious-bom` manages every Kroxylicious artifact this project consumes except
+  `testing-junit5-extension` (separate `testing-parent` release train, pinned by
+  `kroxylicious.testing.version`); `testing-parent` 0.16.0 builds against `kafka.version`
+  4.3.1 (hence `kafka-broker.version` 4.3.1) with awaitility 4.3.0 and log4j 2.26.1 — all
+  three alignment comments in the parent pom are true as written.
+- The one uncomfortable fact the page had to state plainly: this project's published API
+  exposes Kroxylicious types in public signatures — `BatchView.compression()` returns the
+  internal `CompressionType`, `RecordView.headers()`/`ResolvedRecord` expose `Header`,
+  `RecordFrames.of(BaseRecords)` is public, `configure` throws `PluginConfigurationException`.
+  Hence: an upstream rename/removal surfaces as compile failure in `manipulation-records`
+  or `manipulation-spi` first (the early signal), and only reaches the japicmp gate if the
+  repair changes a covered-module public signature — in which case the gate fails by design
+  and the resolution is the breaking-on-purpose path in the SPI compatibility policy, never
+  `-Djapicmp.skip`. The pin itself never moves the japicmp baseline.
+- The upgrade procedure explicitly forbids reflecting/casts around Kroxylicious drift and
+  keeps the bump to one commit (pin + any third-party pins + testing-rail alignment together),
+  with the ITs-from-the-reactor rule (`-pl manipulation-it -am`, never `~/.m2`).
+- README and the operator-reference installing section now link the page; the operator-reference
+  link is phrased for maintainers building from source (it is not deployment guidance).
+- As with P16–P18: no asciidoc toolchain — validated structurally by hand (anchors all resolve,
+  `|===`/`----` balanced, empty line after the closing `////` per the license-check rule);
+  no plan references; terminology consistent with the other pages. Full `mvn verify` green
+  incl. the ITs.
 
 **Deferred — release of 0.1.0 (not planned).** Split out of the former P14 and dropped
 from the active plan (Tom, 2026-12-10); recorded so nothing is lost: changelog, release
