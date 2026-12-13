@@ -52,6 +52,7 @@
         <module>manipulation-filter</module>
         <module>manipulation-plugins</module>
         <module>manipulation-format-json</module>
+        <module>manipulation-schema-registry</module>
         <module>manipulation-test-plugins</module>
         <module>manipulation-it</module>
     </modules>
@@ -76,6 +77,10 @@
         <jackson.version>2.22.3</jackson.version>
         <!-- Jayway JsonPath, used by manipulation-format-json to evaluate the configured paths -->
         <json-path.version>2.9.0</json-path.version>
+        <!-- Apache Avro, used by manipulation-schema-registry to decode and check Avro payloads -->
+        <avro.version>1.12.2</avro.version>
+        <!-- networknt json-schema-validator, used by manipulation-schema-registry to check JSON payloads -->
+        <json-schema-validator.version>1.5.9</json-schema-validator.version>
         <!-- zjsonpatch, RFC 6902 JSON Patch for manipulation-format-json (JsonApplyPatch) -->
         <zjsonpatch.version>0.4.16</zjsonpatch.version>
         <slf4j.version>2.0.20</slf4j.version>
@@ -142,6 +147,16 @@
                 <groupId>com.flipkart.zjsonpatch</groupId>
                 <artifactId>zjsonpatch</artifactId>
                 <version>${zjsonpatch.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.avro</groupId>
+                <artifactId>avro</artifactId>
+                <version>${avro.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${json-schema-validator.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.slf4j</groupId>
@@ -253,6 +268,11 @@
             <dependency>
                 <groupId>${project.groupId}</groupId>
                 <artifactId>manipulation-format-json</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>${project.groupId}</groupId>
+                <artifactId>manipulation-schema-registry</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
